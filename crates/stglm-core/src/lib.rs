@@ -61,10 +61,11 @@ pub mod apply {}
 pub mod scalar {}
 
 pub mod fit {
+    use super::error::CoreError;
     use super::types::{FitOptions, FitOutput, ProblemDims};
 
-    pub fn fit_class_lss(_dims: ProblemDims, _options: FitOptions) -> FitOutput {
-        FitOutput::default()
+    pub fn fit_class_lss(_dims: ProblemDims, _options: FitOptions) -> Result<FitOutput, CoreError> {
+        Ok(FitOutput::default())
     }
 }
 
