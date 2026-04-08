@@ -1,6 +1,9 @@
 pub mod error {
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    use thiserror::Error;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Error)]
     pub enum CoreError {
+        #[error("structured LSS scaffold is not implemented yet")]
         Scaffolding,
     }
 }
