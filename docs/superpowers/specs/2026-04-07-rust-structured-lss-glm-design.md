@@ -73,7 +73,7 @@ Although the public v1 API is stateless, the Rust implementation should still be
 Represents validated problem inputs:
 
 - `X : (T, p)`
-- `C : (T, N, B)` in normalized internal layout
+- `C` in a normalized trial-major basis-block layout
 - `labels : (N,)`
 - dimensions and solver options
 
@@ -128,6 +128,15 @@ The MEX-facing output should preserve this meaning. The recommended Matlab-visib
 - `betas : (N, B, V)`
 
 The Rust core may use flattened storage such as `(N * B, V)` internally if that improves dense BLAS-compatible execution.
+
+For the trial basis input, the canonical internal and ABI layout should optimize compute rather than mirror any platform default blindly. The canonical flattened order is:
+
+- `(trial i, basis b) -> column i * B + b`
+
+This corresponds naturally to:
+
+- Matlab wrapper input shape `C : (T, B, N)`
+- Python wrapper input shape chosen to preserve the same trial-major basis-block memory order, or an explicit flattened `Cflat : (T, N * B)`
 
 ## Multi-Basis And Scalar Fast Path
 
@@ -215,7 +224,7 @@ ABI layout conventions should be explicit:
 
 - `X` is `T x p` in standard Matlab/Fortran column-major layout
 - `Y` is `T x V` in standard Matlab/Fortran column-major layout
-- `C` is logically `T x N x B`, flattened so that each trial-basis block is one contiguous `T`-length column in the order `(trial i, basis b) -> column i * B + b`
+- `C` is logically one column per `(trial, basis)` block, flattened so that each trial-basis block is one contiguous `T`-length column in the order `(trial i, basis b) -> column i * B + b`
 - `out_betas` is logically `N x B x V`, flattened in Matlab column-major order so the fastest-varying index is trial, then basis, then voxel
 
 The Rust core may internally reorder these layouts if that improves performance, but the C ABI must define one canonical external convention.
@@ -241,6 +250,12 @@ The MEX wrapper should own Matlab-specific concerns such as:
 - options parsing
 - output allocation
 - conversion of Rust errors into `mexErrMsgIdAndTxt` style failures
+
+Matlab should use an input layout for `C` that preserves the solver's canonical memory order without copy-heavy reshaping. The preferred wrapper contract is:
+
+- `C : (T, B, N)`
+
+not Matlab's more tempting but layout-mismatched `C : (T, N, B)`.
 
 ## Permutation Extension Path
 
