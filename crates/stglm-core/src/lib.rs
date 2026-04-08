@@ -26,30 +26,15 @@ pub mod types {
         }
     }
 
-    #[derive(Debug, Clone, PartialEq)]
+    #[derive(Debug, Clone, PartialEq, Default)]
     pub struct FitDiagnostics {
         pub rank: usize,
     }
 
-    impl Default for FitDiagnostics {
-        fn default() -> Self {
-            Self { rank: 0 }
-        }
-    }
-
-    #[derive(Debug, Clone, PartialEq)]
+    #[derive(Debug, Clone, PartialEq, Default)]
     pub struct FitOutput {
         pub betas: Vec<f64>,
         pub diagnostics: FitDiagnostics,
-    }
-
-    impl Default for FitOutput {
-        fn default() -> Self {
-            Self {
-                betas: Vec::new(),
-                diagnostics: FitDiagnostics::default(),
-            }
-        }
     }
 }
 
@@ -65,7 +50,7 @@ pub mod fit {
     use super::types::{FitOptions, FitOutput, ProblemDims};
 
     pub fn fit_class_lss(_dims: ProblemDims, _options: FitOptions) -> Result<FitOutput, CoreError> {
-        Ok(FitOutput::default())
+        Err(CoreError::Scaffolding)
     }
 }
 
