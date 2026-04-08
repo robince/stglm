@@ -1,0 +1,40 @@
+.worktrees/
+/target/
+**/*.rs.bk
+
+# C / C++
+*.o
+*.obj
+*.a
+*.so
+*.dylib
+*.dll
+*.lib
+*.exp
+*.pdb
+*.dSYM/
+*.d
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+
+# Matlab / MEX
+*.mex*
+slprj/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.python-version
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.venv/
+venv/
+env/
