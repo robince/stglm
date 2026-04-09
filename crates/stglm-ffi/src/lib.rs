@@ -1,4 +1,5 @@
 use std::slice;
+use std::{panic, ptr};
 
 use stglm_core::{
     fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions, ProblemDims,
@@ -6,8 +7,12 @@ use stglm_core::{
 };
 
 pub const STGLM_STATUS_OK: i32 = 0;
-pub const STGLM_STATUS_INVALID_INPUT: i32 = 1;
-pub const STGLM_STATUS_INTERNAL_ERROR: i32 = 2;
+pub const STGLM_STATUS_SHAPE_MISMATCH: i32 = 1;
+pub const STGLM_STATUS_INVALID_LABEL: i32 = 2;
+pub const STGLM_STATUS_NONFINITE_INPUT: i32 = 3;
+pub const STGLM_STATUS_INVALID_OPTION: i32 = 4;
+pub const STGLM_STATUS_INVALID_INPUT: i32 = 5;
+pub const STGLM_STATUS_INTERNAL_ERROR: i32 = 100;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,7 +73,8 @@ pub extern "C" fn stglm_ffi_version() -> i32 {
 /// implied by `dims`. `out_betas` must point to a writable `n * b * v` buffer.
 /// `out_diag` may be null; if non-null it must point to writable storage for one
 /// [`StglmDiag`]. All pointers must remain valid for the duration of the call and
-/// use the canonical column-major layout documented in `include/stglm.h`.
+/// use the canonical column-major layout documented in `include/stglm.h`. Input
+/// and output buffers must not overlap.
 #[no_mangle]
 pub unsafe extern "C" fn stglm_fit_class_lss(
     x: *const f64,
@@ -91,9 +97,15 @@ pub unsafe extern "C" fn stglm_fit_class_lss(
         out_diag,
     };
 
-    match fit_class_lss_ffi(args) {
-        Ok(()) => STGLM_STATUS_OK,
-        Err(status) => status,
+    match panic::catch_unwind(|| fit_class_lss_ffi(args)) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => {
+            if !out_diag.is_null() {
+                ptr::write(out_diag, StglmDiag::default());
+            }
+            STGLM_STATUS_INTERNAL_ERROR
+        }
     }
 }
 
@@ -191,10 +203,10 @@ fn write_diag(ptr: *mut StglmDiag, diag: StglmDiag) {
 
 fn map_core_error(err: StglmError) -> i32 {
     match err {
-        StglmError::ShapeMismatch { .. }
-        | StglmError::InvalidLabel { .. }
-        | StglmError::NonFinite { .. }
-        | StglmError::InvalidOption { .. } => STGLM_STATUS_INVALID_INPUT,
+        StglmError::ShapeMismatch { .. } => STGLM_STATUS_SHAPE_MISMATCH,
+        StglmError::InvalidLabel { .. } => STGLM_STATUS_INVALID_LABEL,
+        StglmError::NonFinite { .. } => STGLM_STATUS_NONFINITE_INPUT,
+        StglmError::InvalidOption { .. } => STGLM_STATUS_INVALID_OPTION,
         StglmError::Scaffolding => STGLM_STATUS_INTERNAL_ERROR,
     }
 }

@@ -8,11 +8,19 @@ Run Rust tests:
 cargo test --workspace
 ```
 
-Matlab wrapper scaffold:
+Build the Matlab MEX wrapper:
 
-```matlab
-addpath('matlab');
-build_mex
+```bash
+/Applications/MATLAB_R2024b.app/bin/matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
 ```
 
-At this stage `build_mex` is an intentional placeholder and raises `build_mex:missingSources` until the MEX sources are implemented in a later task.
+Run the Matlab smoke test:
+
+```bash
+/Applications/MATLAB_R2024b.app/bin/matlab -batch "cd('<repo-root>'); addpath('matlab'); addpath('matlab/tests'); runtests('matlab/tests/test_stglm_fit.m')"
+```
+
+Matlab layout:
+
+- pass `C` as `T x B x N` for multi-basis inputs
+- pass `C` as `T x N` for scalar `B == 1` inputs
