@@ -17,10 +17,7 @@ pub enum StglmError {
     #[error("input contains non-finite values in {name}")]
     NonFinite { name: &'static str },
     #[error("invalid option {name}: {reason}")]
-    InvalidOption {
-        name: &'static str,
-        reason: String,
-    },
+    InvalidOption { name: &'static str, reason: String },
     #[error("structured LSS scaffold is not implemented yet")]
     Scaffolding,
 }

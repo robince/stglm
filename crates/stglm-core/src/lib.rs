@@ -1,9 +1,8 @@
 pub mod error;
 pub mod input;
+pub mod linalg;
 pub mod matrix;
 pub mod types;
-
-pub mod linalg {}
 pub mod setup {}
 pub mod apply {}
 pub mod scalar {}
@@ -14,7 +13,10 @@ pub mod fit {
     use crate::error::StglmError;
     use crate::types::{FitOptions, FitOutput, ProblemDims};
 
-    pub fn fit_class_lss(_dims: ProblemDims, _options: FitOptions) -> Result<FitOutput, StglmError> {
+    pub fn fit_class_lss(
+        _dims: ProblemDims,
+        _options: FitOptions,
+    ) -> Result<FitOutput, StglmError> {
         Err(StglmError::Scaffolding)
     }
 }
