@@ -27,6 +27,36 @@ pub fn small_triple_basis_fixture() -> Fixture {
     fixture_with_basis(3)
 }
 
+#[allow(dead_code)]
+pub fn benchmark_fixture_b1() -> Fixture {
+    synthetic_fixture(256, 120, 1, 4, 2_048)
+}
+
+#[allow(dead_code)]
+pub fn benchmark_fixture_b2() -> Fixture {
+    synthetic_fixture(256, 120, 2, 4, 2_048)
+}
+
+#[allow(dead_code)]
+pub fn benchmark_fixture_b3() -> Fixture {
+    synthetic_fixture(256, 120, 3, 4, 2_048)
+}
+
+#[allow(dead_code)]
+pub fn empty_class_fixture() -> Fixture {
+    let mut fixture = synthetic_fixture(32, 8, 1, 3, 16);
+    fixture.labels = vec![0, 1, 0, 1, 0, 1, 0, 1];
+    fixture
+}
+
+#[allow(dead_code)]
+pub fn singleton_class_fixture() -> Fixture {
+    let mut fixture = synthetic_fixture(32, 8, 1, 3, 16);
+    fixture.labels = vec![0, 0, 0, 0, 1, 1, 1, 2];
+    fixture
+}
+
+#[allow(dead_code)]
 pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
     let mut out = vec![0.0; fixture.dims.n * fixture.dims.b * fixture.dims.v];
 
@@ -124,6 +154,36 @@ fn fixture_with_basis(basis: usize) -> Fixture {
     }
 }
 
+fn synthetic_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixture {
+    let x = ColMajorMatrix::from_vec(t, 1, vec![1.0; t]).unwrap();
+
+    let mut c_data = vec![0.0; t * n * b];
+    for trial in 0..n {
+        for basis in 0..b {
+            let row = (trial * 3 + basis) % t;
+            c_data[(trial * b + basis) * t + row] = 1.0;
+        }
+    }
+    let c = ColMajorTensor3::from_vec(t, n, b, c_data).unwrap();
+
+    let labels = (0..n).map(|trial| (trial % k) as i32).collect::<Vec<_>>();
+    let y = ColMajorMatrix::from_vec(t, v, vec![0.25; t * v]).unwrap();
+    let dims = ProblemDims { t, p: 1, n, b, k, v };
+
+    Fixture {
+        x,
+        c,
+        labels,
+        y,
+        dims,
+        opts: FitOptions {
+            rank_tol: 1e-10,
+            voxel_chunk_size: 128,
+        },
+    }
+}
+
+#[allow(dead_code)]
 fn build_trial_design(fixture: &Fixture, trial: usize) -> DMatrix<f64> {
     let mut columns = Vec::with_capacity(1 + fixture.dims.k * fixture.dims.b + fixture.dims.b);
     columns.push(DVector::from_column_slice(

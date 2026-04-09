@@ -8,6 +8,12 @@ Run Rust tests:
 cargo test --workspace
 ```
 
+Run the benchmark smoke suite before changing scalar-path logic or chunk sizing:
+
+```bash
+cargo bench -p stglm-core --bench class_lss
+```
+
 Build the Matlab MEX wrapper:
 
 ```bash

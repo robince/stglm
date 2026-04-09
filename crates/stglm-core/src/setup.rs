@@ -57,12 +57,14 @@ pub(crate) fn build_workspace<'a>(
 ) -> Result<SetupWorkspace<'a>, StglmError> {
     let problem = ProblemData::new(input.x(), input.c(), input.dims())?;
     debug_assert_eq!(problem.c().rows(), problem.c_flat().rows());
-    let s_flat = build_class_sums(input);
+    let active_class_blocks = active_class_blocks(input);
+    let s_flat = build_class_sums(input, &active_class_blocks);
     let a = concat_x_and_s(problem.x(), &s_flat);
     let qr = PivotedQr::factorize(&a, input.opts().rank_tol)?;
     let xc = qr.solve_many(problem.c_flat())?;
     let v_flat = problem.c_flat().subtract(&a.gemm(&xc)?)?;
-    let u_flat = qr.selected_solution_rows(problem.class_sum_offset(), problem.class_sum_cols())?;
+    let u_active = qr.selected_solution_rows(problem.class_sum_offset(), s_flat.cols())?;
+    let u_flat = expand_class_solution_rows(input.dims(), &active_class_blocks, &u_active)?;
     let (r_blocks, valid) = build_trial_corrections(input, &u_flat, &v_flat)?;
     let diagnostics = FitDiagnostics {
         invalid_trial_count: valid.iter().filter(|&&ok| !ok).count(),
@@ -81,17 +83,68 @@ pub(crate) fn build_workspace<'a>(
     })
 }
 
-fn build_class_sums(input: &FitInputRef<'_>) -> ColMajorMatrix {
+fn active_class_blocks(input: &FitInputRef<'_>) -> Vec<Option<usize>> {
     let dims = input.dims();
-    let mut s_flat =
-        ColMajorMatrix::zeros(dims.t, dims.k * dims.b).expect("validated class-sum shape");
+    let mut present = vec![false; dims.k];
+    for &label in input.labels() {
+        present[label as usize] = true;
+    }
+
+    let mut next_block = 0;
+    present
+        .into_iter()
+        .map(|is_present| {
+            if is_present {
+                let block = next_block;
+                next_block += 1;
+                Some(block)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn build_class_sums(input: &FitInputRef<'_>, active_class_blocks: &[Option<usize>]) -> ColMajorMatrix {
+    let dims = input.dims();
+    let active_class_count = active_class_blocks.iter().flatten().count();
+    let mut s_flat = ColMajorMatrix::zeros(dims.t, active_class_count * dims.b)
+        .expect("validated class-sum shape");
     for trial in 0..dims.n {
         let class = input.labels()[trial] as usize;
+        let active_block = active_class_blocks[class].expect("labeled classes are active");
         for basis in 0..dims.b {
-            s_flat.add_column_in_place(class * dims.b + basis, input.c().column(trial, basis));
+            s_flat.add_column_in_place(active_block * dims.b + basis, input.c().column(trial, basis));
         }
     }
     s_flat
+}
+
+fn expand_class_solution_rows(
+    dims: crate::types::ProblemDims,
+    active_class_blocks: &[Option<usize>],
+    u_active: &ColMajorMatrix,
+) -> Result<ColMajorMatrix, StglmError> {
+    let mut u_flat = ColMajorMatrix::zeros(dims.k * dims.b, u_active.cols())?;
+
+    // Empty classes stay zeroed; active classes are copied back into their original slots.
+    for (class, active_block) in active_class_blocks.iter().enumerate() {
+        let Some(active_block) = active_block else {
+            continue;
+        };
+
+        for basis in 0..dims.b {
+            let src_row = active_block * dims.b + basis;
+            let dst_row = class * dims.b + basis;
+            for col in 0..u_active.cols() {
+                let src_index = col * u_active.rows() + src_row;
+                let dst_index = col * u_flat.rows() + dst_row;
+                u_flat.as_mut_slice()[dst_index] = u_active.as_slice()[src_index];
+            }
+        }
+    }
+
+    Ok(u_flat)
 }
 
 fn concat_x_and_s(x: &ColMajorMatrix, s_flat: &ColMajorMatrix) -> ColMajorMatrix {
