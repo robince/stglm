@@ -1,6 +1,9 @@
+mod support;
+
 use stglm_core::fit::FitInputRef;
 use stglm_core::matrix::{ColMajorMatrix, ColMajorTensor3};
 use stglm_core::types::{FitOptions, ProblemDims};
+use support::{small_scalar_fixture, trialwise_direct_ols};
 
 #[test]
 fn rejects_out_of_range_labels() {
@@ -85,4 +88,12 @@ fn rejects_non_finite_values_and_shape_mismatches() {
     .unwrap_err();
 
     assert!(format!("{err}").contains("voxel_chunk_size"));
+}
+
+#[test]
+fn direct_ols_reference_returns_one_value_per_trial() {
+    let fixture = small_scalar_fixture();
+    let direct = trialwise_direct_ols(&fixture);
+
+    assert_eq!(direct.len(), fixture.dims.n * fixture.dims.b * fixture.dims.v);
 }

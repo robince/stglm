@@ -1,0 +1,143 @@
+use nalgebra::{DMatrix, DVector};
+use stglm_core::matrix::{ColMajorMatrix, ColMajorTensor3};
+use stglm_core::types::{FitOptions, ProblemDims};
+
+#[allow(dead_code)]
+pub struct Fixture {
+    pub x: ColMajorMatrix,
+    pub c: ColMajorTensor3,
+    pub labels: Vec<i32>,
+    pub y: ColMajorMatrix,
+    pub dims: ProblemDims,
+    pub opts: FitOptions,
+}
+
+pub fn small_scalar_fixture() -> Fixture {
+    fixture_with_basis(1)
+}
+
+#[allow(dead_code)]
+pub fn small_multibasis_fixture() -> Fixture {
+    fixture_with_basis(2)
+}
+
+#[allow(dead_code)]
+pub fn small_triple_basis_fixture() -> Fixture {
+    fixture_with_basis(3)
+}
+
+pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
+    let mut out = vec![0.0; fixture.dims.n * fixture.dims.b * fixture.dims.v];
+
+    for trial in 0..fixture.dims.n {
+        let design = build_trial_design(fixture, trial);
+        let trial_basis_start = design.ncols() - fixture.dims.b;
+        let svd = design.svd(true, true);
+
+        for voxel in 0..fixture.dims.v {
+            let y = DVector::from_column_slice(
+                &fixture.y.as_slice()[voxel * fixture.dims.t..(voxel + 1) * fixture.dims.t],
+            );
+            let beta = svd
+                .solve(&y, 1e-12)
+                .unwrap_or_else(|err| panic!("direct OLS solve failed for trial {trial}, voxel {voxel}: {err}"));
+
+            for basis in 0..fixture.dims.b {
+                let out_index = trial + fixture.dims.n * (basis + fixture.dims.b * voxel);
+                out[out_index] = beta[trial_basis_start + basis];
+            }
+        }
+    }
+
+    out
+}
+
+fn fixture_with_basis(basis: usize) -> Fixture {
+    let x = ColMajorMatrix::from_vec(6, 1, vec![1.0; 6]).unwrap();
+    let c = ColMajorTensor3::from_vec(
+        6,
+        3,
+        basis,
+        match basis {
+            1 => vec![
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            ],
+            2 => vec![
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.5, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.5, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 0.5, 0.0, 0.0, 0.0,
+            ],
+            3 => vec![
+                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.5, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.25, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.5, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.25, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 0.5, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 0.25, 0.0, 0.0, 0.0,
+            ],
+            _ => unreachable!("fixture basis must be 1, 2, or 3"),
+        },
+    )
+    .unwrap();
+    let y = ColMajorMatrix::from_vec(
+        6,
+        2,
+        vec![
+            0.2, 0.4, 0.8, 0.0, 0.0, 0.0, //
+            1.0, 1.2, 1.4, 0.0, 0.0, 0.0,
+        ],
+    )
+    .unwrap();
+    let dims = ProblemDims {
+        t: 6,
+        p: 1,
+        n: 3,
+        b: basis,
+        k: 2,
+        v: 2,
+    };
+
+    Fixture {
+        x,
+        c,
+        labels: vec![0, 1, 0],
+        y,
+        dims,
+        opts: FitOptions::default(),
+    }
+}
+
+fn build_trial_design(fixture: &Fixture, trial: usize) -> DMatrix<f64> {
+    let mut columns = Vec::with_capacity(1 + fixture.dims.k * fixture.dims.b + fixture.dims.b);
+    columns.push(DVector::from_column_slice(
+        &fixture.x.as_slice()[0..fixture.dims.t],
+    ));
+
+    for class in 0..fixture.dims.k {
+        for basis in 0..fixture.dims.b {
+            let mut class_sum = vec![0.0; fixture.dims.t];
+            for other_trial in 0..fixture.dims.n {
+                if other_trial != trial && fixture.labels[other_trial] as usize == class {
+                    for (dst, src) in class_sum.iter_mut().zip(fixture.c.column(other_trial, basis)) {
+                        *dst += *src;
+                    }
+                }
+            }
+            columns.push(DVector::from_vec(class_sum));
+        }
+    }
+
+    for basis in 0..fixture.dims.b {
+        columns.push(DVector::from_column_slice(fixture.c.column(trial, basis)));
+    }
+
+    DMatrix::from_columns(&columns)
+}
