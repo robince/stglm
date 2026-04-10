@@ -1,0 +1,87 @@
+use crate::error::StglmError;
+use crate::matrix::ColMajorMatrix;
+use crate::setup::SetupWorkspace;
+use crate::types::{FitDiagnostics, FitOutput, ProblemDims};
+
+pub(crate) fn apply_workspace(
+    workspace: &SetupWorkspace<'_>,
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    voxel_chunk_size: usize,
+) -> Result<FitOutput, StglmError> {
+    debug_assert_eq!(dims, workspace.problem().dims());
+
+    let mut betas = vec![0.0; dims.n * dims.b * dims.v];
+    for (chunk_index, y_chunk) in y.column_chunks(voxel_chunk_size).into_iter().enumerate() {
+        let u_proj = workspace.u_flat().gemm(&y_chunk)?;
+        let p_flat = workspace.v_flat().transpose_gemm(&y_chunk)?;
+        let u_proj_rows = u_proj.rows();
+        let p_flat_rows = p_flat.rows();
+        let u_proj_data = u_proj.as_slice();
+        let p_flat_data = p_flat.as_slice();
+
+        for trial in 0..dims.n {
+            let class_row_offset = workspace.class(trial) * dims.b;
+            let trial_row_offset = trial * dims.b;
+            let r_block = workspace.r_block_slice(trial);
+            accumulate_trial_chunk(
+                &mut betas,
+                dims,
+                chunk_index,
+                voxel_chunk_size,
+                trial,
+                class_row_offset,
+                trial_row_offset,
+                u_proj_rows,
+                p_flat_rows,
+                u_proj_data,
+                p_flat_data,
+                r_block,
+            );
+        }
+    }
+
+    Ok(FitOutput {
+        betas,
+        dims,
+        diagnostics: FitDiagnostics {
+            invalid_trial_count: workspace.valid().iter().filter(|&&ok| !ok).count(),
+            rank: workspace.diagnostics().rank,
+            rcond_estimate: workspace.diagnostics().rcond_estimate,
+        },
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn accumulate_trial_chunk(
+    out: &mut [f64],
+    dims: ProblemDims,
+    chunk_index: usize,
+    voxel_chunk_size: usize,
+    trial: usize,
+    class_row_offset: usize,
+    trial_row_offset: usize,
+    u_proj_rows: usize,
+    p_flat_rows: usize,
+    u_proj: &[f64],
+    p_flat: &[f64],
+    r_block: &[f64],
+) {
+    let voxel_start = chunk_index * voxel_chunk_size;
+    let chunk_voxels = u_proj.len() / u_proj_rows;
+
+    for chunk_voxel in 0..chunk_voxels {
+        let voxel = voxel_start + chunk_voxel;
+        for basis in 0..dims.b {
+            let alpha = u_proj[chunk_voxel * u_proj_rows + class_row_offset + basis];
+            let mut correction = 0.0;
+            for inner in 0..dims.b {
+                let r = r_block[inner * dims.b + basis];
+                let p = p_flat[chunk_voxel * p_flat_rows + trial_row_offset + inner];
+                correction += r * p;
+            }
+            let out_index = trial + dims.n * (basis + dims.b * voxel);
+            out[out_index] = alpha + correction;
+        }
+    }
+}

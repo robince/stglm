@@ -1,0 +1,53 @@
+pub use crate::input::FitInputRef;
+
+use crate::apply::apply_workspace;
+use crate::error::StglmError;
+use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::scalar::fit_scalar;
+use crate::setup::build_workspace;
+use crate::types::{FitOptions, FitOutput, ProblemDims};
+
+pub fn fit_class_lss(
+    x: &ColMajorMatrix,
+    c: &ColMajorTensor3,
+    labels: &[i32],
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    opts: FitOptions,
+) -> Result<FitOutput, StglmError> {
+    let input = FitInputRef::new(x, c, labels, y, dims, opts)?;
+    if dims.b == 1 {
+        return fit_scalar(&input);
+    }
+    let workspace = build_workspace(&input)?;
+    apply_workspace(&workspace, y, dims, opts.voxel_chunk_size)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_class_lss;
+    use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+    use crate::scalar::{reset_scalar_dispatch_count, scalar_dispatch_count};
+    use crate::types::{FitOptions, ProblemDims};
+
+    #[test]
+    fn dispatches_basis_one_inputs_to_scalar_path() {
+        reset_scalar_dispatch_count();
+
+        let dims = ProblemDims {
+            t: 3,
+            p: 1,
+            n: 2,
+            b: 1,
+            k: 1,
+            v: 1,
+        };
+        let x = ColMajorMatrix::from_vec(3, 1, vec![1.0, 1.0, 1.0]).unwrap();
+        let c = ColMajorTensor3::from_vec(3, 2, 1, vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0]).unwrap();
+        let y = ColMajorMatrix::from_vec(3, 1, vec![0.25, 0.5, 0.75]).unwrap();
+
+        fit_class_lss(&x, &c, &[0, 0], &y, dims, FitOptions::default()).unwrap();
+
+        assert_eq!(scalar_dispatch_count(), 1);
+    }
+}
