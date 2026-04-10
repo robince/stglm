@@ -139,25 +139,33 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     validate_const_ptr(args.y, y_len)?;
     validate_mut_ptr(args.out_betas, out_len)?;
 
-    let x = ColMajorMatrix::from_vec(args.dims.t, args.dims.p, copy_const_slice(args.x, x_len).to_vec())
-        .map_err(map_core_error)?;
+    let x = ColMajorMatrix::from_vec(
+        args.dims.t,
+        args.dims.p,
+        unsafe { copy_const_slice(args.x, x_len) }.to_vec(),
+    )
+    .map_err(map_core_error)?;
     let c = ColMajorTensor3::from_vec(
         args.dims.t,
         args.dims.n,
         args.dims.b,
-        copy_const_slice(args.c, c_len).to_vec(),
+        unsafe { copy_const_slice(args.c, c_len) }.to_vec(),
     )
     .map_err(map_core_error)?;
-    let labels = copy_const_slice(args.labels, labels_len).to_vec();
-    let y = ColMajorMatrix::from_vec(args.dims.t, args.dims.v, copy_const_slice(args.y, y_len).to_vec())
-        .map_err(map_core_error)?;
+    let labels = unsafe { copy_const_slice(args.labels, labels_len) }.to_vec();
+    let y = ColMajorMatrix::from_vec(
+        args.dims.t,
+        args.dims.v,
+        unsafe { copy_const_slice(args.y, y_len) }.to_vec(),
+    )
+    .map_err(map_core_error)?;
 
     let result = fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
     if result.betas.len() != out_len {
         return Err(STGLM_STATUS_INTERNAL_ERROR);
     }
 
-    copy_mut_slice(args.out_betas, out_len).copy_from_slice(&result.betas);
+    unsafe { copy_mut_slice(args.out_betas, out_len) }.copy_from_slice(&result.betas);
     if !args.out_diag.is_null() {
         write_diag(args.out_diag, map_diag(&result.diagnostics));
     }
@@ -187,11 +195,22 @@ fn validate_mut_ptr<T>(ptr: *mut T, len: usize) -> Result<(), i32> {
     Ok(())
 }
 
-fn copy_const_slice<'a, T: Copy>(ptr: *const T, len: usize) -> &'a [T] {
+/// # Safety
+///
+/// The caller must ensure that `ptr` is valid for reads of `len` properly
+/// aligned initialized `T` values and that the memory remains valid for the
+/// returned slice lifetime.
+unsafe fn copy_const_slice<'a, T: Copy>(ptr: *const T, len: usize) -> &'a [T] {
     unsafe { slice::from_raw_parts(ptr, len) }
 }
 
-fn copy_mut_slice<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
+/// # Safety
+///
+/// The caller must ensure that `ptr` is valid for reads and writes of `len`
+/// properly aligned initialized `T` values, that the memory remains valid for
+/// the returned slice lifetime, and that the returned slice is uniquely owned
+/// for that lifetime.
+unsafe fn copy_mut_slice<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
     unsafe { slice::from_raw_parts_mut(ptr, len) }
 }
 

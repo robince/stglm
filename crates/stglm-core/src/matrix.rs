@@ -50,28 +50,6 @@ impl ColMajorMatrix {
         self.data.iter().any(|value| !value.is_finite())
     }
 
-    pub(crate) fn add(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
-        if self.rows != rhs.rows || self.cols != rhs.cols {
-            return Err(StglmError::ShapeMismatch {
-                name: "matrix addition",
-                expected: format!("{}x{}", self.rows, self.cols),
-                actual: format!("{}x{}", rhs.rows, rhs.cols),
-            });
-        }
-
-        let data = self
-            .data
-            .iter()
-            .zip(rhs.data.iter())
-            .map(|(left, right)| left + right)
-            .collect();
-        Ok(Self {
-            rows: self.rows,
-            cols: self.cols,
-            data,
-        })
-    }
-
     #[allow(dead_code)]
     pub(crate) fn add_column_in_place(&mut self, col: usize, src: &[f64]) {
         assert!(col < self.cols);

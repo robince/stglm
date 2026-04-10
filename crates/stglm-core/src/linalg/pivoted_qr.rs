@@ -50,12 +50,13 @@ impl PivotedQr {
         }
 
         let diag = qr_factors.r_diagonal_abs(a.cols());
-        let rank = diag.iter().filter(|&&value| value > rank_tol).count();
         let max_diag = diag.iter().copied().fold(0.0_f64, f64::max);
+        let threshold = (rank_tol * max_diag).max(f64::EPSILON);
+        let rank = diag.iter().filter(|&&value| value > threshold).count();
         let min_diag = diag
             .iter()
             .copied()
-            .filter(|&value| value > rank_tol)
+            .filter(|&value| value > threshold)
             .fold(f64::INFINITY, f64::min);
         let rcond_estimate = if min_diag.is_finite() && max_diag > 0.0 {
             min_diag / max_diag

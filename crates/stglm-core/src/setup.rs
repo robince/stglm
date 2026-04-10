@@ -32,15 +32,11 @@ impl<'a> SetupWorkspace<'a> {
         &self.v_flat
     }
 
-    pub(crate) fn r_block(&self, trial: usize, basis: usize) -> ColMajorMatrix {
+    pub(crate) fn r_block_slice(&self, trial: usize) -> &[f64] {
+        let basis = self.problem.dims().b;
         let block_len = basis * basis;
         let offset = trial * block_len;
-        ColMajorMatrix::from_vec(
-            basis,
-            basis,
-            self.r_blocks[offset..offset + block_len].to_vec(),
-        )
-        .expect("validated correction block shape")
+        &self.r_blocks[offset..offset + block_len]
     }
 
     pub(crate) fn diagnostics(&self) -> &FitDiagnostics {

@@ -84,6 +84,35 @@ fn factorization_handles_widely_scaled_columns() {
 }
 
 #[test]
+fn rank_estimate_scales_with_factorization_magnitude() {
+    let a_small = ColMajorMatrix::from_vec(
+        3,
+        2,
+        vec![
+            1.0, 0.0, 0.0, //
+            1.0e-8, 0.0, 0.0,
+        ],
+    )
+    .unwrap();
+    let a_large = ColMajorMatrix::from_vec(
+        3,
+        2,
+        vec![
+            1.0e8, 0.0, 0.0, //
+            1.0, 0.0, 0.0,
+        ],
+    )
+    .unwrap();
+
+    let qr_small = PivotedQr::factorize(&a_small, 1.0e-6).unwrap();
+    let qr_large = PivotedQr::factorize(&a_large, 1.0e-6).unwrap();
+
+    assert_eq!(qr_small.rank(), 1);
+    assert_eq!(qr_large.rank(), 1);
+    assert_relative_eq!(qr_small.rcond_estimate(), qr_large.rcond_estimate(), epsilon = 1.0e-12);
+}
+
+#[test]
 fn selected_solution_rows_reject_rank_deficient_factorizations() {
     let a = ColMajorMatrix::from_vec(
         3,
