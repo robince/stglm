@@ -26,6 +26,14 @@ Run the Matlab smoke test:
 /Applications/MATLAB_R2024b.app/bin/matlab -batch "cd('<repo-root>'); addpath('matlab'); addpath('matlab/tests'); runtests('matlab/tests/test_stglm_fit.m')"
 ```
 
+Run the real-data smoke helper from Matlab after building the MEX wrapper:
+
+```matlab
+addpath('matlab');
+data = load('my_dataset.mat');  % expects X, C, labels, Y, optional opts/reference_betas
+result = stglm_smoke_real_data(data);
+```
+
 Matlab layout:
 
 - pass `C` as `T x B x N` for multi-basis inputs
