@@ -73,7 +73,8 @@ fn prepared_permutation_handle_supports_single_and_batch_fit() {
     let labels = [0_i32, 1, 0];
     let mut out = [0.0; 3];
     let mut diag = StglmDiag::default();
-    let fit_status = unsafe { stglm_perm_fit(handle, labels.as_ptr(), out.as_mut_ptr(), &mut diag) };
+    let fit_status =
+        unsafe { stglm_perm_fit(handle, labels.as_ptr(), out.as_mut_ptr(), &mut diag) };
     assert_eq!(fit_status, STGLM_STATUS_OK);
 
     let labelings = [0_i32, 1, 0, 1, 0, 1];

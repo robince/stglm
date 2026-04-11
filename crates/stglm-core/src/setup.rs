@@ -57,7 +57,8 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     let v_flat = problem.c_flat().subtract(&a.gemm(&xc)?)?;
     let u_active = qr.selected_solution_rows(problem.class_sum_offset(), s_flat.cols())?;
     let u_flat = expand_class_solution_rows(dims, &active_class_blocks, &u_active)?;
-    let (r_blocks, valid) = build_trial_corrections(problem.c(), labels, dims, opts, &u_flat, &v_flat)?;
+    let (r_blocks, valid) =
+        build_trial_corrections(problem.c(), labels, dims, opts, &u_flat, &v_flat)?;
     let diagnostics = FitDiagnostics {
         invalid_trial_count: valid.iter().filter(|&&ok| !ok).count(),
         rank: qr.rank(),
@@ -362,8 +363,7 @@ mod tests {
         };
         let problem = ProblemData::new(&x, &c).unwrap();
         let workspace =
-            build_workspace_for_problem(&problem, &[0, 1, 0], dims, FitOptions::default())
-                .unwrap();
+            build_workspace_for_problem(&problem, &[0, 1, 0], dims, FitOptions::default()).unwrap();
 
         assert_eq!(workspace.u_flat.rows(), dims.k * dims.b);
         assert_eq!(workspace.u_flat.cols(), dims.t);

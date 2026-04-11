@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -10,6 +12,7 @@ from stglm import (
     FitResult,
     PermutationBatchResult,
     PermutationFitDiagnostics,
+    PermutationNpyResult,
     ProblemDims,
 )
 
@@ -91,6 +94,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(batch.betas.shape, (3, 2, 2, 4))
         self.assertEqual(len(batch.diagnostics), 3)
         self.assertIsInstance(batch.diagnostics[0], PermutationFitDiagnostics)
+        self.assertEqual(batch.diagnostics[0].status, 0)
         np.testing.assert_allclose(batch.betas[0], direct_trialwise_ols(x, c, labels, y))
 
     def test_prepared_batch_keeps_going_after_relabel_local_failure(self) -> None:
@@ -125,6 +129,9 @@ class ApiTests(unittest.TestCase):
         self.assertIsNone(batch.diagnostics[0].error)
         self.assertIsNotNone(batch.diagnostics[1].error)
         self.assertIsNone(batch.diagnostics[2].error)
+        self.assertEqual(batch.diagnostics[0].status, 0)
+        self.assertNotEqual(batch.diagnostics[1].status, 0)
+        self.assertEqual(batch.diagnostics[2].status, 0)
         self.assertTrue(np.isnan(batch.betas[1]).all())
 
     def test_prepared_batch_allows_zero_permutations(self) -> None:
@@ -137,6 +144,37 @@ class ApiTests(unittest.TestCase):
         self.assertIsInstance(batch, PermutationBatchResult)
         self.assertEqual(batch.betas.shape, (0, 2, 2, 4))
         self.assertEqual(len(batch.diagnostics), 0)
+
+    def test_prepared_batch_can_write_npy_output_and_open_it_by_mmap(self) -> None:
+        x, c, labels, y = small_fixture(basis=2)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        labelings = np.array(
+            [
+                labels,
+                np.array([1, 0, 1, 0], dtype=np.int32),
+                np.array([0, 0, 1, 1], dtype=np.int32),
+            ],
+            dtype=np.int32,
+        )
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "null_betas.npy"
+            result = prepared.fit_many(labelings, output="npy", path=path)
+
+            self.assertIsInstance(result, PermutationNpyResult)
+            self.assertEqual(result.shape, (3, 2, 2, 4))
+            self.assertEqual(result.dtype, "float64")
+            self.assertFalse(result.fortran_order)
+
+            batch = prepared.fit_many(labelings)
+            mapped = stglm.open_permutation_npy(result.path, mmap_mode="r")
+            diagnostics = stglm.load_permutation_diagnostics(result.diagnostics_path)
+
+            self.assertEqual(mapped.shape, result.shape)
+            self.assertIsInstance(mapped, np.memmap)
+            np.testing.assert_allclose(np.asarray(mapped), batch.betas)
+            self.assertEqual([diag.status for diag in diagnostics], [0, 0, 0])
+            np.testing.assert_allclose(np.asarray(mapped).mean(axis=0), batch.betas.mean(axis=0))
 
 
 if __name__ == "__main__":

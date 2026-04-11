@@ -18,7 +18,13 @@ pub fn fit_class_lss(
 ) -> Result<FitOutput, StglmError> {
     let input = FitInputRef::new(x, c, labels, y, dims, opts)?;
     let problem = ProblemData::new(input.x(), input.c())?;
-    fit_problem(&problem, input.labels(), input.y(), input.dims(), input.opts())
+    fit_problem(
+        &problem,
+        input.labels(),
+        input.y(),
+        input.dims(),
+        input.opts(),
+    )
 }
 
 pub(crate) fn fit_problem<P: WorkspaceProblem>(

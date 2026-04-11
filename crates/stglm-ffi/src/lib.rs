@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::slice;
 use std::{panic, ptr};
 
@@ -6,13 +7,11 @@ use stglm_core::{
     PreparedPermutationProblem, ProblemDims, StglmError,
 };
 
-pub const STGLM_STATUS_OK: i32 = 0;
-pub const STGLM_STATUS_SHAPE_MISMATCH: i32 = 1;
-pub const STGLM_STATUS_INVALID_LABEL: i32 = 2;
-pub const STGLM_STATUS_NONFINITE_INPUT: i32 = 3;
-pub const STGLM_STATUS_INVALID_OPTION: i32 = 4;
-pub const STGLM_STATUS_INVALID_INPUT: i32 = 5;
-pub const STGLM_STATUS_INTERNAL_ERROR: i32 = 100;
+pub use stglm_core::{
+    STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT, STGLM_STATUS_INVALID_LABEL,
+    STGLM_STATUS_INVALID_OPTION, STGLM_STATUS_NONFINITE_INPUT, STGLM_STATUS_OK,
+    STGLM_STATUS_SHAPE_MISMATCH,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,6 +199,28 @@ pub unsafe extern "C" fn stglm_perm_fit_many(
 ) -> i32 {
     match panic::catch_unwind(|| {
         perm_fit_many_ffi(handle, labelings, permutation_count, out_betas, out_diags)
+    }) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STGLM_STATUS_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+///
+/// `handle` must be a valid pointer returned by [`stglm_perm_prepare`].
+/// `labelings` must point to `permutation_count * N` readable `int32` values in
+/// row-major `(permutation, trial)` order. `output_path` must be a valid
+/// null-terminated UTF-8 string naming the target beta `.npy` file.
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_fit_many_to_npy(
+    handle: *const StglmPermHandle,
+    labelings: *const i32,
+    permutation_count: usize,
+    output_path: *const std::os::raw::c_char,
+) -> i32 {
+    match panic::catch_unwind(|| {
+        perm_fit_many_to_npy_ffi(handle, labelings, permutation_count, output_path)
     }) {
         Ok(Ok(())) => STGLM_STATUS_OK,
         Ok(Err(status)) => status,
@@ -452,6 +473,38 @@ fn perm_fit_many_ffi(
     Ok(())
 }
 
+fn perm_fit_many_to_npy_ffi(
+    handle: *const StglmPermHandle,
+    labelings: *const i32,
+    permutation_count: usize,
+    output_path: *const std::os::raw::c_char,
+) -> Result<(), i32> {
+    let handle = validate_handle(handle)?;
+    if permutation_count == 0 {
+        return Err(STGLM_STATUS_INVALID_INPUT);
+    }
+
+    let labels_len = handle
+        .trial_count
+        .checked_mul(permutation_count)
+        .ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    validate_const_ptr(labelings, labels_len)?;
+    if output_path.is_null() {
+        return Err(STGLM_STATUS_INVALID_INPUT);
+    }
+
+    let labelings = unsafe { as_const_slice(labelings, labels_len) };
+    let output_path = unsafe { CStr::from_ptr(output_path) }
+        .to_str()
+        .map_err(|_| STGLM_STATUS_INVALID_INPUT)?;
+
+    handle
+        .inner
+        .fit_many_to_npy(labelings, permutation_count, output_path)
+        .map(|_| ())
+        .map_err(map_core_error)
+}
+
 fn checked_len2(a: usize, b: usize) -> Option<usize> {
     a.checked_mul(b)
 }
@@ -514,6 +567,7 @@ fn map_core_error(err: StglmError) -> i32 {
         StglmError::InvalidLabel { .. } => STGLM_STATUS_INVALID_LABEL,
         StglmError::NonFinite { .. } => STGLM_STATUS_NONFINITE_INPUT,
         StglmError::InvalidOption { .. } => STGLM_STATUS_INVALID_OPTION,
+        StglmError::Io { .. } => STGLM_STATUS_INVALID_INPUT,
         StglmError::Scaffolding => STGLM_STATUS_INTERNAL_ERROR,
     }
 }

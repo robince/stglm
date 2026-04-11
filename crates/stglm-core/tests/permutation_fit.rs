@@ -1,6 +1,9 @@
 mod support;
 
 use approx::assert_relative_eq;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use stglm_core::{fit_class_lss, PreparedPermutationProblem};
 use support::{small_multibasis_fixture, trialwise_direct_ols};
 
@@ -94,9 +97,167 @@ fn prepared_batch_continues_past_relabel_local_failures() {
     assert!(batch.diagnostics[0].error.is_none());
     assert!(batch.diagnostics[1].error.is_some());
     assert!(batch.diagnostics[2].error.is_none());
+    assert_eq!(batch.diagnostics[0].status, 0);
+    assert_ne!(batch.diagnostics[1].status, 0);
+    assert_eq!(batch.diagnostics[2].status, 0);
 
     let single_len = 8;
     assert!(batch.betas[single_len..2 * single_len]
         .iter()
         .all(|value| value.is_nan()));
+}
+
+#[test]
+fn npy_batch_output_matches_in_memory_batch_output() {
+    let fixture = small_multibasis_fixture();
+    let prepared = PreparedPermutationProblem::new(
+        fixture.x.clone(),
+        fixture.c.clone(),
+        fixture.y.clone(),
+        fixture.opts,
+    )
+    .unwrap();
+    let labelings = vec![
+        0, 1, 0, 1, //
+        1, 0, 1, 0, //
+        0, 0, 1, 1,
+    ];
+    let batch = prepared.fit_many(&labelings, 3).unwrap();
+    let output_path = unique_test_path("permutation-batch.npy");
+
+    let npy = prepared
+        .fit_many_to_npy(&labelings, 3, &output_path)
+        .unwrap();
+    let (beta_shape, beta_values) = load_npy_f64(&npy.path);
+    let (diag_shape, diag_values) = load_npy_f64(&npy.diagnostics_path);
+
+    assert_eq!(beta_shape, vec![3, 2, 2, 4]);
+    assert_eq!(diag_shape, vec![3, 5]);
+    assert_eq!(beta_values.len(), batch.betas.len());
+    for (lhs, rhs) in beta_values.iter().zip(batch.betas.iter()) {
+        assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
+    }
+
+    let expected_diag_rows: Vec<[f64; 5]> = batch
+        .diagnostics
+        .iter()
+        .map(|diag| {
+            [
+                diag.status as f64,
+                diag.invalid_trial_count as f64,
+                diag.rank as f64,
+                diag.rcond_estimate,
+                diag.class_count as f64,
+            ]
+        })
+        .collect();
+    for (row, expected) in diag_values.chunks_exact(5).zip(expected_diag_rows.iter()) {
+        for (lhs, rhs) in row.iter().zip(expected.iter()) {
+            assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
+        }
+    }
+
+    cleanup_paths(&[output_path, npy.diagnostics_path]);
+}
+
+#[test]
+fn npy_batch_output_marks_failed_relabelings_with_nan_slabs_and_status_rows() {
+    let x = stglm_core::ColMajorMatrix::from_vec(6, 1, vec![1.0; 6]).unwrap();
+    let c = stglm_core::ColMajorTensor3::from_vec(
+        6,
+        4,
+        2,
+        vec![
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.2, 0.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.1, 0.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0, 0.2, 0.0, //
+            0.0, 0.0, 0.0, 0.0, 1.0, 0.1, //
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, //
+            0.5, 0.0, 0.1, 0.0, 0.0, 0.0, //
+            0.0, 0.5, 0.0, 0.1, 0.0, 0.0,
+        ],
+    )
+    .unwrap();
+    let y = stglm_core::ColMajorMatrix::from_vec(6, 1, vec![0.2, 0.4, 0.6, 0.8, 1.0, 1.2]).unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(x, c, y, stglm_core::FitOptions::default()).unwrap();
+    let labelings = vec![
+        0, 1, 0, 1, //
+        0, 1, 2, 3, //
+        1, 0, 1, 0,
+    ];
+    let output_path = unique_test_path("permutation-failure.npy");
+
+    let npy = prepared
+        .fit_many_to_npy(&labelings, 3, &output_path)
+        .unwrap();
+    let (_, beta_values) = load_npy_f64(&npy.path);
+    let (_, diag_values) = load_npy_f64(&npy.diagnostics_path);
+
+    let single_len = 8;
+    assert!(beta_values[single_len..2 * single_len]
+        .iter()
+        .all(|value| value.is_nan()));
+    assert_eq!(diag_values[0], 0.0);
+    assert_ne!(diag_values[5], 0.0);
+    assert_eq!(diag_values[10], 0.0);
+
+    cleanup_paths(&[output_path, npy.diagnostics_path]);
+}
+
+fn unique_test_path(file_name: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("stglm-{nanos}-{file_name}"))
+}
+
+fn cleanup_paths(paths: &[PathBuf]) {
+    for path in paths {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn load_npy_f64(path: &Path) -> (Vec<usize>, Vec<f64>) {
+    let bytes = fs::read(path).unwrap();
+    assert!(bytes.starts_with(b"\x93NUMPY"));
+    let version = (bytes[6], bytes[7]);
+    let (header_len, header_start) = match version {
+        (1, 0) => (u16::from_le_bytes([bytes[8], bytes[9]]) as usize, 10usize),
+        (2, 0) => (
+            u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize,
+            12usize,
+        ),
+        _ => panic!("unexpected npy version {version:?}"),
+    };
+    let header_end = header_start + header_len;
+    let header = std::str::from_utf8(&bytes[header_start..header_end]).unwrap();
+    assert!(header.contains("'descr': '<f8'"));
+    assert!(header.contains("'fortran_order': False"));
+    let shape = parse_shape(header);
+    let payload = &bytes[header_end..];
+    assert_eq!(payload.len() % 8, 0);
+    let values = payload
+        .chunks_exact(8)
+        .map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap()))
+        .collect();
+    (shape, values)
+}
+
+fn parse_shape(header: &str) -> Vec<usize> {
+    let start = header.find('(').unwrap() + 1;
+    let end = header[start..].find(')').unwrap() + start;
+    header[start..end]
+        .split(',')
+        .filter_map(|part| {
+            let trimmed = part.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.parse::<usize>().unwrap())
+            }
+        })
+        .collect()
 }

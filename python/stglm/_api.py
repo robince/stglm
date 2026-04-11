@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import numpy as np
@@ -15,6 +16,7 @@ from ._types import (
     FitResult,
     PermutationBatchResult,
     PermutationFitDiagnostics,
+    PermutationNpyResult,
     ProblemDims,
 )
 
@@ -115,24 +117,58 @@ class PreparedPermutationFit:
         betas = np.reshape(np.asarray(betas_flat, dtype=np.float64), (dims.v, dims.b, dims.n), order="C")
         return FitResult(betas=betas, diagnostics=diagnostics, dims=dims)
 
-    def fit_many(self, labelings: Any) -> PermutationBatchResult:
+    def fit_many(
+        self,
+        labelings: Any,
+        *,
+        output: str = "memory",
+        path: Any | None = None,
+    ) -> PermutationBatchResult | PermutationNpyResult:
         labelings_array = _normalize_labelings(labelings)
         if labelings_array.shape[1] != self._trial_count:
             raise StglmInputError(
                 f"labelings.shape[1] must match the prepared trial count {self._trial_count}, got {labelings_array.shape[1]}"
             )
 
-        betas_flat, diagnostics_fields, shape_fields = self._native.fit_many(labelings_array)
-        permutation_count, voxel_count, basis_count, trial_count = shape_fields
-        betas = np.reshape(
-            np.asarray(betas_flat, dtype=np.float64),
-            (permutation_count, voxel_count, basis_count, trial_count),
-            order="C",
-        )
-        diagnostics = [
-            PermutationFitDiagnostics(*fields) for fields in diagnostics_fields
-        ]
-        return PermutationBatchResult(betas=betas, diagnostics=diagnostics)
+        if output == "memory":
+            if path is not None:
+                raise StglmInputError("path is only valid when output='npy'")
+            betas_flat, diagnostics_fields, shape_fields = self._native.fit_many(labelings_array)
+            permutation_count, voxel_count, basis_count, trial_count = shape_fields
+            betas = np.reshape(
+                np.asarray(betas_flat, dtype=np.float64),
+                (permutation_count, voxel_count, basis_count, trial_count),
+                order="C",
+            )
+            diagnostics = [
+                PermutationFitDiagnostics(*fields) for fields in diagnostics_fields
+            ]
+            return PermutationBatchResult(betas=betas, diagnostics=diagnostics)
+
+        if output == "npy":
+            if path is None:
+                raise StglmInputError("path is required when output='npy'")
+            try:
+                normalized_path = os.fspath(path)
+            except TypeError:
+                raise StglmInputError("path must be path-like when output='npy'") from None
+            (
+                output_path,
+                diagnostics_path,
+                dtype,
+                fortran_order,
+                shape_fields,
+            ) = self._native.fit_many_npy(labelings_array, normalized_path)
+            permutation_count, voxel_count, basis_count, trial_count = shape_fields
+            return PermutationNpyResult(
+                path=output_path,
+                diagnostics_path=diagnostics_path,
+                shape=(permutation_count, voxel_count, basis_count, trial_count),
+                dtype=dtype,
+                fortran_order=fortran_order,
+            )
+
+        raise StglmInputError("output must be either 'memory' or 'npy'")
 
 
 def prepare_permutation_fit(
@@ -189,11 +225,57 @@ def prepare_permutation_fit(
     return PreparedPermutationFit(native=native, trial_count=trial_count)
 
 
+def open_permutation_npy(path: Any, mmap_mode: str = "r") -> NDArray[np.float64]:
+    array = np.load(os.fspath(path), mmap_mode=mmap_mode, allow_pickle=False)
+    if array.dtype != np.float64 or array.ndim != 4:
+        raise StglmInputError(
+            "permutation beta file must be a float64 .npy array with shape (m, v, b, n)"
+        )
+    return array
+
+
+def load_permutation_diagnostics(path: Any) -> list[PermutationFitDiagnostics]:
+    array = np.load(os.fspath(path), allow_pickle=False)
+    if array.dtype != np.float64 or array.ndim != 2 or array.shape[1] != 5:
+        raise StglmInputError(
+            "permutation diagnostics file must be a float64 .npy array with shape (m, 5)"
+        )
+
+    diagnostics: list[PermutationFitDiagnostics] = []
+    for row in np.asarray(array, dtype=np.float64):
+        status = int(row[0])
+        diagnostics.append(
+            PermutationFitDiagnostics(
+                invalid_trial_count=int(row[1]),
+                rank=int(row[2]),
+                rcond_estimate=float(row[3]),
+                class_count=int(row[4]),
+                status=status,
+                error=_status_to_error(status),
+            )
+        )
+    return diagnostics
+
+
 def _normalize_copy_policy(copy: Any) -> str:
     if copy not in _VALID_COPY_POLICIES:
         allowed = ", ".join(sorted(_VALID_COPY_POLICIES))
         raise StglmInputError(f"copy must be one of {{{allowed}}}, got {copy!r}")
     return copy
+
+
+def _status_to_error(status: int) -> str | None:
+    if status == 0:
+        return None
+    messages = {
+        1: "shape mismatch",
+        2: "invalid label",
+        3: "non-finite input",
+        4: "invalid option",
+        5: "invalid input",
+        100: "internal error",
+    }
+    return messages.get(status, f"status {status}")
 
 
 def _normalize_bool(value: Any, *, name: str) -> bool:

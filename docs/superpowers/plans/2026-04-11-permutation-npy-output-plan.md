@@ -15,6 +15,11 @@ The first version should support:
 - `.npy` on-disk batch output for large workloads
 - Python and Matlab tooling to memory-map the `.npy` result and iterate or reduce over permutations without loading the whole batch
 
+The key non-negotiable requirement for the `.npy` path is:
+
+- no copies between the Rust batch buffer and the on-disk payload
+- no copies in the Python or Matlab mmap helpers when presenting language-native access order
+
 ## Why `.npy`
 
 We only need a dense array artifact with:
@@ -39,6 +44,7 @@ This is intentionally not a general storage layer. It is a dense permutation-res
 
 ### In scope
 
+- extending the already-implemented prepared permutation APIs with `.npy` output mode
 - prepared permutation object in Rust
 - one relabel fit and many relabel fits over that prepared object
 - optional batch output to `.npy`
@@ -63,10 +69,15 @@ Split the implementation into three layers:
 
 ### 1. `stglm-core`
 
-Add a prepared permutation problem API that owns fixed normalized inputs and exposes:
+Build on the prepared permutation problem API that already exists and currently exposes:
 
 - `fit(labels)`
-- `fit_many(labelings, sink)`
+- `fit_many(labelings)`
+
+Extend that implementation so batch output can target either:
+
+- in-memory accumulation
+- `.npy` output without intermediate copies
 
 This layer remains responsible for numerics and permutation orchestration, but not for wrapper-specific APIs.
 
@@ -87,8 +98,8 @@ Python and Matlab should both expose:
 
 - prepared object construction
 - one-fit relabel call
-- batch relabel call
-- helper tooling for memory mapping on-disk `.npy` outputs
+- batch relabel call with in-memory or `.npy` output mode
+- helper tooling for memory mapping on-disk `.npy` outputs without copying
 
 ## Public API
 
@@ -181,15 +192,47 @@ diag = stglm_load_permutation_diagnostics('null_betas.status.npy');
 
 Use a single `.npy` file for the dense batch output.
 
-The payload should match the raw Rust batch layout exactly.
+The payload must match the raw Rust batch layout exactly.
 
 That means:
 
 - no extra transpose before writing
 - no wrapper-specific layout conversion before writing
-- Python and Matlab loaders reinterpret the stored layout appropriately
+- Python and Matlab helpers expose non-copying views on top of the mapped payload
 
-The exact stored shape should therefore be defined from the Rust batch buffer layout, not from a language-specific public shape preference.
+The stored `.npy` contract should be fixed explicitly rather than described only as "raw Rust layout".
+
+Current Rust batch layout is:
+
+- one permutation slab after another
+- within each slab, trial is the fastest-varying index, then basis, then voxel
+
+Concretely, the flat batch buffer is:
+
+```text
+betas[perm_idx * (n*b*v) + trial + n * (basis + b * voxel)]
+```
+
+This is exactly the flat layout of a C-order array with:
+
+- `shape = (m, v, b, n)`
+- `fortran_order = False`
+- `dtype = float64`
+
+So the `.npy` beta file should be written with that metadata.
+
+This preserves the raw Rust bytes exactly while matching the existing Python batch-facing order directly.
+
+Helper behavior should then be:
+
+- Python: expose the mapped `(m, v, b, n)` array directly
+- Matlab: expose a non-copying mapped interpretation with reversed dimensions `(n, b, v, m)`
+
+Python's native batch-facing order remains:
+
+- `(m, v, b, n)`
+
+So the Python helper can expose the stored raw mapped layout directly with no extra view transformation.
 
 ### Diagnostics and status sidecar
 
@@ -211,8 +254,13 @@ This keeps the sidecar simple, typed, and easy to load from both Python and Matl
 
 Recommended sidecar layout:
 
-- a 2-D numeric array with shape `(m, 4)` or `(4, m)` depending on the chosen raw layout
-- a fixed documented column/row convention
+- a 2-D numeric array written with a fixed explicit contract
+
+To preserve the same no-copy principles as the beta payload, the first version should use:
+
+- `shape = (m, 5)`
+- `fortran_order = False`
+- `dtype = float64`
 
 Recommended fields:
 
@@ -220,12 +268,9 @@ Recommended fields:
 2. invalid_trial_count
 3. rank
 4. rcond_estimate
+5. class_count
 
-Status code semantics:
-
-- `0`: success
-- `1`: relabel-specific feasibility failure
-- `2`: relabel-specific numerical failure
+Status code should use the existing `STGLM_STATUS_*` numeric values rather than a second custom status vocabulary.
 
 The main beta slab for failed permutations should be filled with `NaN`.
 
@@ -249,15 +294,18 @@ Write the main array using the raw Rust batch layout.
 
 The implementation must document:
 
-- the stored `.npy` shape
-- the `fortran_order` flag
-- how Python and Matlab map that stored shape back to user-facing views
+- the stored `.npy` shape: `(m, v, b, n)`
+- the `fortran_order` flag: `False`
+- the stored sidecar shape: `(m, 5)`
+- that Python and Matlab helpers must only create mapped arrays or view transformations, never materialized reorderings
 
 The current assumption is:
 
-- preserve the raw Rust order, even if that is not the most direct layout for either wrapper
+- preserve the raw Rust order exactly
+- choose `.npy` metadata that matches that layout exactly
+- require helper-layer access adaptation to be view-only
 
-That keeps writing simple and avoids unnecessary transposes.
+That keeps writing simple, preserves zero-copy semantics, and avoids unnecessary transposes.
 
 ## Memory-Mapping Tooling
 
@@ -275,6 +323,11 @@ Recommended implementation:
 - `numpy.load(path, mmap_mode="r")`
 - wrapper helper that yields one permutation view at a time if useful
 
+Important requirement:
+
+- any reshape, transpose, or axis reordering used by the Python helper must remain view-only
+- the helper must not call operations that force full materialization of the mapped file
+
 ### Matlab
 
 Matlab helper requirements:
@@ -283,19 +336,9 @@ Matlab helper requirements:
 - compute payload offset
 - map the payload with `memmapfile`
 - expose the stored raw shape
-- document the reshape/permutation rule needed to recover language-facing axis order
+- expose a no-copy reversed-dimension interpretation of that mapped payload
 
-Important caveat:
-
-- if the stored `.npy` uses C-order, a fully lazy Matlab view with original axis order is awkward
-- in that case the helper should expose the raw mapped layout and a documented index convention, rather than silently forcing a full `permute` read
-
-That means the Matlab helper should prioritize:
-
-- true memory mapping
-- explicit raw-layout access
-
-over pretending to provide a fully lazily permuted Matlab-native array when that is not actually possible.
+Because the stored beta file uses `fortran_order = False` with shape `(m, v, b, n)`, the Matlab helper should interpret the same mapped bytes as `(n, b, v, m)` without forcing a materialized permutation.
 
 ## Failure Semantics
 
@@ -328,6 +371,12 @@ These should:
 - fill that permutation slab with `NaN`
 - write the per-permutation status/diagnostics row
 - continue with the remaining permutations
+
+For the `.npy` path specifically:
+
+- failed permutation slabs must be written in-place as `NaN`
+- sidecar status rows must still be written
+- no failure-handling path should force materialization of already-written slabs in memory
 
 ## Large-Data Positioning
 
@@ -377,13 +426,13 @@ The implementation should make it explicit that:
 
 ### Task 3: Add batch sink abstraction
 
-Add an internal sink trait or equivalent abstraction supporting:
+Add an internal batch-output mode abstraction supporting:
 
 - write one permutation result into memory
 - write one permutation result into `.npy`
 - write one diagnostics/status record
 
-Keep the sink abstraction narrow and dense-array-focused.
+Prefer the simplest representation that keeps the two modes explicit and maintainable. An enum is acceptable; a trait is not required.
 
 ### Task 4: Add `.npy` writer
 
@@ -392,15 +441,18 @@ Implement a minimal `.npy` writer in Rust with no heavy dependencies unless a sm
 Requirements:
 
 - create header
-- preallocate file
+- create the exact `.npy` contract for `(m, v, b, n)` with `fortran_order = False`
 - support writing the contiguous payload
 - support writing permutation slabs at known offsets
+- preserve the raw Rust bytes exactly
+
+The writer should operate by writing slabs directly to their final offsets in the file.
 
 The supplied example writer is a reasonable starting point, but the actual implementation should support incremental slab writes rather than only one-shot whole-array writes.
 
 ### Task 5: Add sidecar status writer
 
-Write one sidecar `.npy` diagnostics/status array alongside the beta file.
+Write one sidecar `.npy` diagnostics/status array alongside the beta file using shape `(m, 5)` and `fortran_order = False`.
 
 ### Task 6: Add batch tests
 
@@ -427,6 +479,8 @@ Expose:
 
 - `open_permutation_npy(path, mmap_mode="r")`
 - `load_permutation_diagnostics(path)`
+
+`open_permutation_npy(...)` should provide a no-copy mapped interface. If it exposes a Python-native reordered view, that view must be produced by stride/view manipulation only.
 
 ### Task 3: Add Python docs and tests
 
@@ -455,6 +509,8 @@ Recommended public helper:
 
 - `stglm_npy_mmap(filename, mode)`
 
+This helper should expose the direct mapped array from the `.npy` payload and must not force a copy to simulate a different axis order.
+
 ### Task 3: Add diagnostics/status loader
 
 Expose:
@@ -482,23 +538,23 @@ Later, when permutation threading is added:
 
 ## Recommended Order Of Work
 
-1. Refactor the core into prepared fixed-state plus relabel-dependent setup.
-2. Add prepared-object single-fit tests.
-3. Add in-memory `fit_many(...)`.
-4. Add sink abstraction.
-5. Add `.npy` writer and sidecar status writer.
-6. Add Python prepared-object API.
-7. Add Python `.npy` mmap helpers.
-8. Add Matlab prepared-object API.
-9. Add Matlab `.npy` mmap helpers.
-10. Add large-data examples and reduction examples in both languages.
+1. Extend the existing prepared permutation core path with a second batch output mode for `.npy`.
+2. Add the `.npy` writer for the beta payload with fixed contract `(m, v, b, n)`, `fortran_order = False`.
+3. Add the sidecar `.npy` status writer with fixed contract `(m, 5)`, `fortran_order = False`.
+4. Add tests that `.npy` output matches the existing in-memory batch output byte-for-byte after accounting for documented view order.
+5. Add Python `fit_many(..., output="npy", path=...)`.
+6. Add Python no-copy mmap helpers and tests.
+7. Add Matlab `fit_many(..., opts)` support for `.npy` output.
+8. Add Matlab no-copy `.npy` mmap helper and tests.
+9. Add large-data examples and documented reduction patterns in both languages.
 
 ## Decision Summary
 
 The recommended plan is:
 
-- implement prepared permutation fitting first
+- build on the prepared permutation fitting stack that already exists
 - add `.npy` as the first disk-backed large-data output mode
-- preserve raw Rust batch layout on disk
-- provide thin Python and Matlab mmap tooling rather than forcing language-specific rewrites of the stored array
+- preserve raw Rust batch layout exactly on disk
+- standardize the `.npy` contract as `(m, v, b, n)` with `fortran_order = False`
+- provide only no-copy Python and Matlab mmap helpers on top of that stored layout
 - keep diagnostics/status in a separate small sidecar array

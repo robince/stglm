@@ -81,6 +81,13 @@ int32_t stglm_perm_fit_many(
     StglmPermDiag* out_diags
 );
 
+int32_t stglm_perm_fit_many_to_npy(
+    const stglm_perm_handle* handle,
+    const int32_t* labelings,
+    size_t permutation_count,
+    const char* output_path
+);
+
 void stglm_perm_free(stglm_perm_handle* handle);
 
 /* Canonical C ABI layout:
@@ -101,6 +108,9 @@ void stglm_perm_free(stglm_perm_handle* handle);
  *   stglm_perm_fit expects N labels from the prepared problem.
  *   stglm_perm_fit_many expects labelings in row-major (permutation, trial)
  *   order and writes one StglmPermDiag per permutation when out_diags != NULL.
+ *   stglm_perm_fit_many_to_npy writes the same batch layout to a C-order
+ *   float64 .npy file with shape (M, V, B, N) and a sidecar diagnostics file
+ *   named "<output>.status.npy" with shape (M, 5).
  */
 
 #ifdef __cplusplus

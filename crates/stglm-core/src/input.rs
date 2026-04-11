@@ -252,17 +252,17 @@ pub(crate) fn validate_label_feasibility(
                     active_class_count, dims.b
                 ),
             })?;
-    let min_columns = dims
-        .p
-        .checked_add(active_class_columns)
-        .ok_or_else(|| StglmError::ShapeMismatch {
-            name: "dims",
-            expected: "non-overflowing p + active_class_count*B".to_string(),
-            actual: format!(
-                "p={} + active_class_count*B={} overflows",
-                dims.p, active_class_columns
-            ),
-        })?;
+    let min_columns =
+        dims.p
+            .checked_add(active_class_columns)
+            .ok_or_else(|| StglmError::ShapeMismatch {
+                name: "dims",
+                expected: "non-overflowing p + active_class_count*B".to_string(),
+                actual: format!(
+                    "p={} + active_class_count*B={} overflows",
+                    dims.p, active_class_columns
+                ),
+            })?;
     if dims.t < min_columns {
         return Err(StglmError::ShapeMismatch {
             name: "dims",
