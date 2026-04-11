@@ -110,7 +110,8 @@ void stglm_perm_free(stglm_perm_handle* handle);
  *   order and writes one StglmPermDiag per permutation when out_diags != NULL.
  *   stglm_perm_fit_many_to_npy writes the same batch layout to a C-order
  *   float64 .npy file with shape (M, V, B, N) and a sidecar diagnostics file
- *   named "<output>.status.npy" with shape (M, 5).
+ *   named "<stem>.status.npy" when output_path ends with ".npy" (for example,
+ *   "null_betas.status.npy"), with shape (M, 5).
  */
 
 #ifdef __cplusplus

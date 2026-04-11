@@ -480,6 +480,7 @@ fn perm_fit_many_to_npy_ffi(
     output_path: *const std::os::raw::c_char,
 ) -> Result<(), i32> {
     let handle = validate_handle(handle)?;
+    let handle = unsafe { handle.as_ref() };
     if permutation_count == 0 {
         return Err(STGLM_STATUS_INVALID_INPUT);
     }

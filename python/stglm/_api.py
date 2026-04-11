@@ -149,7 +149,7 @@ class PreparedPermutationFit:
             if path is None:
                 raise StglmInputError("path is required when output='npy'")
             try:
-                normalized_path = os.fspath(path)
+                normalized_path = os.fsdecode(path)
             except TypeError:
                 raise StglmInputError("path must be path-like when output='npy'") from None
             (
@@ -227,9 +227,9 @@ def prepare_permutation_fit(
 
 def open_permutation_npy(path: Any, mmap_mode: str = "r") -> NDArray[np.float64]:
     array = np.load(os.fspath(path), mmap_mode=mmap_mode, allow_pickle=False)
-    if array.dtype != np.float64 or array.ndim != 4:
+    if array.dtype != np.float64 or array.ndim != 4 or not array.flags.c_contiguous:
         raise StglmInputError(
-            "permutation beta file must be a float64 .npy array with shape (m, v, b, n)"
+            "permutation beta file must be a C-contiguous float64 .npy array with shape (m, v, b, n)"
         )
     return array
 

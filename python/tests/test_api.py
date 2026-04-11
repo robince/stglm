@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -175,6 +176,33 @@ class ApiTests(unittest.TestCase):
             np.testing.assert_allclose(np.asarray(mapped), batch.betas)
             self.assertEqual([diag.status for diag in diagnostics], [0, 0, 0])
             np.testing.assert_allclose(np.asarray(mapped).mean(axis=0), batch.betas.mean(axis=0))
+
+    def test_prepared_batch_accepts_bytes_output_path(self) -> None:
+        x, c, labels, y = small_fixture(basis=1)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "null_betas.npy"
+            result = prepared.fit_many(
+                np.array([labels], dtype=np.int32),
+                output="npy",
+                path=os.fsencode(path),
+            )
+
+            self.assertIsInstance(result, PermutationNpyResult)
+            self.assertEqual(result.path, str(path))
+
+    def test_open_permutation_npy_rejects_fortran_order_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "fortran.npy"
+            array = np.asfortranarray(np.arange(24, dtype=np.float64).reshape(2, 3, 2, 2))
+            np.save(path, array)
+
+            with self.assertRaisesRegex(
+                stglm.StglmInputError,
+                "C-contiguous float64 .npy array",
+            ):
+                stglm.open_permutation_npy(path)
 
 
 if __name__ == "__main__":
