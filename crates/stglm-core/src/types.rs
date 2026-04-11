@@ -1,3 +1,13 @@
+use std::path::PathBuf;
+
+pub const STGLM_STATUS_OK: i32 = 0;
+pub const STGLM_STATUS_SHAPE_MISMATCH: i32 = 1;
+pub const STGLM_STATUS_INVALID_LABEL: i32 = 2;
+pub const STGLM_STATUS_NONFINITE_INPUT: i32 = 3;
+pub const STGLM_STATUS_INVALID_OPTION: i32 = 4;
+pub const STGLM_STATUS_INVALID_INPUT: i32 = 5;
+pub const STGLM_STATUS_INTERNAL_ERROR: i32 = 100;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ProblemDims {
     pub t: usize,
@@ -43,6 +53,7 @@ pub struct PermutationFitDiagnostics {
     pub rank: usize,
     pub rcond_estimate: f64,
     pub class_count: usize,
+    pub status: i32,
     pub error: Option<String>,
 }
 
@@ -54,4 +65,16 @@ pub struct PermutationBatchOutput {
     pub trial_count: usize,
     pub basis_count: usize,
     pub voxel_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PermutationNpyOutput {
+    pub path: PathBuf,
+    pub diagnostics_path: PathBuf,
+    pub permutation_count: usize,
+    pub trial_count: usize,
+    pub basis_count: usize,
+    pub voxel_count: usize,
+    pub dtype: &'static str,
+    pub fortran_order: bool,
 }

@@ -78,6 +78,41 @@ StglmOptions parse_options(const mxArray* opts_in) {
     return opts;
 }
 
+std::string get_optional_string_field(const mxArray* opts, const char* name, const char* default_value) {
+    mxArray* field = mxGetField(opts, 0, name);
+    if (field == nullptr || mxIsEmpty(field)) {
+        return std::string(default_value);
+    }
+    require(mxIsChar(field), "stglm_perm:opts", "opts string fields must be character arrays.");
+    char* raw = mxArrayToString(field);
+    require(raw != nullptr, "stglm_perm:opts", "failed to decode string option.");
+    std::string out(raw);
+    mxFree(raw);
+    return out;
+}
+
+struct BatchOutputOptions {
+    bool write_npy;
+    std::string path;
+};
+
+BatchOutputOptions parse_batch_output_options(const mxArray* opts_in) {
+    require(mxIsStruct(opts_in) && mxGetNumberOfElements(opts_in) == 1, "stglm_perm:opts", "opts must be a scalar struct.");
+
+    const std::string output = get_optional_string_field(opts_in, "output", "memory");
+    if (output == "memory") {
+        return BatchOutputOptions{false, std::string()};
+    }
+    if (output == "npy") {
+        const std::string path = get_optional_string_field(opts_in, "path", "");
+        require(!path.empty(), "stglm_perm:opts", "opts.path must be provided when opts.output is 'npy'.");
+        return BatchOutputOptions{true, path};
+    }
+
+    mexErrMsgIdAndTxt("stglm_perm:opts", "opts.output must be 'memory' or 'npy'.");
+    return BatchOutputOptions{false, std::string()};
+}
+
 void infer_c_dims(const mxArray* c_in, mwSize expected_rows, std::size_t& out_b, std::size_t& out_n) {
     const mwSize ndims = mxGetNumberOfDimensions(c_in);
     const mwSize* dims = mxGetDimensions(c_in);
@@ -184,6 +219,39 @@ mxArray* create_perm_diag_struct_array(const std::vector<StglmPermDiag>& diags) 
     return out;
 }
 
+std::string diagnostics_path_for(const std::string& output_path) {
+    if (output_path.size() >= 4 && output_path.substr(output_path.size() - 4) == ".npy") {
+        return output_path.substr(0, output_path.size() - 4) + ".status.npy";
+    }
+    return output_path + ".status.npy";
+}
+
+mxArray* create_npy_descriptor(
+    const std::string& path,
+    const std::string& diagnostics_path,
+    std::size_t permutation_count,
+    std::size_t v,
+    std::size_t b,
+    std::size_t n
+) {
+    const char* fields[] = {"path", "diagnostics_path", "shape", "dtype", "fortran_order"};
+    mxArray* out = mxCreateStructMatrix(1, 1, 5, fields);
+    mxSetField(out, 0, "path", mxCreateString(path.c_str()));
+    mxSetField(out, 0, "diagnostics_path", mxCreateString(diagnostics_path.c_str()));
+
+    mxArray* shape = mxCreateDoubleMatrix(1, 4, mxREAL);
+    double* shape_ptr = mxGetPr(shape);
+    shape_ptr[0] = static_cast<double>(permutation_count);
+    shape_ptr[1] = static_cast<double>(v);
+    shape_ptr[2] = static_cast<double>(b);
+    shape_ptr[3] = static_cast<double>(n);
+    mxSetField(out, 0, "shape", shape);
+
+    mxSetField(out, 0, "dtype", mxCreateString("float64"));
+    mxSetField(out, 0, "fortran_order", mxCreateLogicalScalar(false));
+    return out;
+}
+
 void do_prepare(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     require(nrhs == 5, "stglm_perm:nrhs", "Expected command, X, C, Y, opts.");
     require(nlhs <= 2, "stglm_perm:nlhs", "prepare returns at most two outputs.");
@@ -274,7 +342,7 @@ void do_fit(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
 }
 
 void do_fit_many(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
-    require(nrhs == 4, "stglm_perm:nrhs", "Expected command, handle, meta, labelings.");
+    require(nrhs == 4 || nrhs == 5, "stglm_perm:nrhs", "Expected command, handle, meta, labelings, optional opts.");
     require(nlhs <= 2, "stglm_perm:nlhs", "fit_many returns at most two outputs.");
 
     std::size_t n = 0;
@@ -292,34 +360,69 @@ void do_fit_many(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
         std::copy(src, src + n, labelings_row_major.data() + permutation_index * n);
     }
 
-    mwSize out_dims[4] = {
-        static_cast<mwSize>(n),
-        static_cast<mwSize>(b),
-        static_cast<mwSize>(v),
-        static_cast<mwSize>(permutation_count)
-    };
-    plhs[0] = mxCreateNumericArray(4, out_dims, mxDOUBLE_CLASS, mxREAL);
-
-    std::vector<StglmPermDiag> diags(permutation_count);
     const auto* handle = reinterpret_cast<stglm_perm_handle*>(parse_handle(prhs[1]));
-    const int32_t status = stglm_perm_fit_many(
+    BatchOutputOptions output_opts{false, std::string()};
+    if (nrhs == 5) {
+        output_opts = parse_batch_output_options(prhs[4]);
+    }
+
+    if (!output_opts.write_npy) {
+        mwSize out_dims[4] = {
+            static_cast<mwSize>(n),
+            static_cast<mwSize>(b),
+            static_cast<mwSize>(v),
+            static_cast<mwSize>(permutation_count)
+        };
+        plhs[0] = mxCreateNumericArray(4, out_dims, mxDOUBLE_CLASS, mxREAL);
+
+        std::vector<StglmPermDiag> diags(permutation_count);
+        const int32_t status = stglm_perm_fit_many(
+            handle,
+            labelings_row_major.data(),
+            permutation_count,
+            mxGetPr(plhs[0]),
+            diags.empty() ? nullptr : diags.data()
+        );
+        if (status != STGLM_STATUS_OK) {
+            mexErrMsgIdAndTxt(
+                "stglm_perm:fitMany",
+                "stglm_perm_fit_many failed with status %d (%s).",
+                status,
+                status_message(status)
+            );
+        }
+
+        if (nlhs > 1) {
+            plhs[1] = create_perm_diag_struct_array(diags);
+        }
+        return;
+    }
+
+    const int32_t status = stglm_perm_fit_many_to_npy(
         handle,
         labelings_row_major.data(),
         permutation_count,
-        mxGetPr(plhs[0]),
-        diags.empty() ? nullptr : diags.data()
+        output_opts.path.c_str()
     );
     if (status != STGLM_STATUS_OK) {
         mexErrMsgIdAndTxt(
-            "stglm_perm:fitMany",
-            "stglm_perm_fit_many failed with status %d (%s).",
+            "stglm_perm:fitManyNpy",
+            "stglm_perm_fit_many_to_npy failed with status %d (%s).",
             status,
             status_message(status)
         );
     }
 
+    plhs[0] = create_npy_descriptor(
+        output_opts.path,
+        diagnostics_path_for(output_opts.path),
+        permutation_count,
+        v,
+        b,
+        n
+    );
     if (nlhs > 1) {
-        plhs[1] = create_perm_diag_struct_array(diags);
+        plhs[1] = mxCreateDoubleMatrix(0, 0, mxREAL);
     }
 }
 

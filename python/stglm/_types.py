@@ -37,6 +37,7 @@ class PermutationFitDiagnostics:
     rank: int
     rcond_estimate: float
     class_count: int
+    status: int
     error: str | None
 
 
@@ -44,3 +45,12 @@ class PermutationFitDiagnostics:
 class PermutationBatchResult:
     betas: NDArray[np.float64]
     diagnostics: Sequence[PermutationFitDiagnostics]
+
+
+@dataclass(frozen=True)
+class PermutationNpyResult:
+    path: str
+    diagnostics_path: str
+    shape: tuple[int, int, int, int]
+    dtype: str
+    fortran_order: bool

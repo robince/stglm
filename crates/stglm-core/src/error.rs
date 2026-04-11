@@ -18,6 +18,8 @@ pub enum StglmError {
     NonFinite { name: &'static str },
     #[error("invalid option {name}: {reason}")]
     InvalidOption { name: &'static str, reason: String },
+    #[error("I/O error at {path}: {reason}")]
+    Io { path: String, reason: String },
     #[error("structured LSS scaffold is not implemented yet")]
     Scaffolding,
 }

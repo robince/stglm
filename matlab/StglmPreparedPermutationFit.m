@@ -15,9 +15,12 @@ classdef StglmPreparedPermutationFit < handle
             [betas, diag] = stglm_perm_mex('fit', obj.handle_, obj.meta_, labels);
         end
 
-        function [betas_batch, diag_batch] = fit_many(obj, labelings)
+        function varargout = fit_many(obj, labelings, opts)
             obj.requireLiveHandle();
-            [betas_batch, diag_batch] = stglm_perm_mex('fit_many', obj.handle_, obj.meta_, labelings);
+            if nargin < 3
+                opts = struct();
+            end
+            [varargout{1:nargout}] = stglm_perm_mex('fit_many', obj.handle_, obj.meta_, labelings, opts);
         end
 
         function delete(obj)

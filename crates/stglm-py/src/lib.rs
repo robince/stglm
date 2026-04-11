@@ -247,7 +247,7 @@ impl PreparedPermutationFit {
         labelings: PyReadonlyArray2<'py, i32>,
     ) -> PyResult<(
         Bound<'py, PyArray1<f64>>,
-        Vec<(usize, usize, f64, usize, Option<String>)>,
+        Vec<(usize, usize, f64, usize, i32, Option<String>)>,
         (usize, usize, usize, usize),
     )> {
         let permutation_count = labelings.shape()[0];
@@ -265,6 +265,7 @@ impl PreparedPermutationFit {
                     diag.rank,
                     diag.rcond_estimate,
                     diag.class_count,
+                    diag.status,
                     diag.error,
                 )
             })
@@ -273,6 +274,35 @@ impl PreparedPermutationFit {
         Ok((
             output.betas.into_pyarray(py),
             diagnostics,
+            (
+                output.permutation_count,
+                output.voxel_count,
+                output.basis_count,
+                output.trial_count,
+            ),
+        ))
+    }
+
+    fn fit_many_npy(
+        &self,
+        py: Python<'_>,
+        labelings: PyReadonlyArray2<'_, i32>,
+        path: String,
+    ) -> PyResult<(String, String, String, bool, (usize, usize, usize, usize))> {
+        let permutation_count = labelings.shape()[0];
+        let labelings_data = extract_contiguous_labelings(&labelings)?;
+        let output = py
+            .allow_threads(move || {
+                self.inner
+                    .fit_many_to_npy(&labelings_data, permutation_count, &path)
+            })
+            .map_err(map_solver_error)?;
+
+        Ok((
+            output.path.to_string_lossy().into_owned(),
+            output.diagnostics_path.to_string_lossy().into_owned(),
+            output.dtype.to_string(),
+            output.fortran_order,
             (
                 output.permutation_count,
                 output.voxel_count,
@@ -404,7 +434,8 @@ fn map_solver_error(err: StglmError) -> PyErr {
     match err {
         StglmError::ShapeMismatch { .. }
         | StglmError::InvalidLabel { .. }
-        | StglmError::InvalidOption { .. } => StglmInputError::new_err(err.to_string()),
+        | StglmError::InvalidOption { .. }
+        | StglmError::Io { .. } => StglmInputError::new_err(err.to_string()),
         _ => StglmSolverError::new_err(err.to_string()),
     }
 }
