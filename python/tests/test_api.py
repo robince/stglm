@@ -222,6 +222,9 @@ class ApiTests(unittest.TestCase):
         with self.assertRaisesRegex(stglm.StglmInputError, "block_size must be a positive integer"):
             prepared.fit_many(labelings, block_size=0)
 
+        with self.assertRaisesRegex(stglm.StglmInputError, "num_threads must be an integer or None"):
+            prepared.fit_many(labelings, num_threads=np.bool_(True))
+
     def test_open_permutation_npy_rejects_fortran_order_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "fortran.npy"

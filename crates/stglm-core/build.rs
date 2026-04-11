@@ -2,6 +2,7 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(stglm_has_openblas)");
     println!("cargo:rerun-if-env-changed=OPENBLAS_DIR");
     println!("cargo:rerun-if-changed=/opt/homebrew/opt/openblas/lib");
     println!("cargo:rerun-if-changed=/usr/local/opt/openblas/lib");
@@ -19,6 +20,7 @@ fn main() {
     }
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     println!("cargo:rustc-link-lib=dylib=openblas");
+    println!("cargo:rustc-cfg=stglm_has_openblas");
 }
 
 fn openblas_root() -> Option<PathBuf> {

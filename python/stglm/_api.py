@@ -304,7 +304,7 @@ def _normalize_bool(value: Any, *, name: str) -> bool:
 def _normalize_optional_positive_int(name: str, value: Any) -> int | None:
     if value is None:
         return None
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
         raise StglmInputError(f"{name} must be an integer or None")
     try:
         integer = int(value)

@@ -20,8 +20,8 @@ use crate::workspace::PreparedProblemData;
 
 static OPENBLAS_THREAD_GUARD: Mutex<()> = Mutex::new(());
 
+#[cfg(stglm_has_openblas)]
 unsafe extern "C" {
-    // stglm-core/build.rs always links against OpenBLAS today.
     fn openblas_get_num_threads() -> c_int;
     fn openblas_set_num_threads(num_threads: c_int);
 }
@@ -63,7 +63,11 @@ impl OpenBlasGuard {
                 name: "num_threads",
                 reason: "OpenBLAS thread guard is poisoned".to_string(),
             })?;
+        #[cfg(stglm_has_openblas)]
         let previous = unsafe { openblas_get_num_threads() };
+        #[cfg(not(stglm_has_openblas))]
+        let previous = 1;
+        #[cfg(stglm_has_openblas)]
         unsafe {
             openblas_set_num_threads(1);
         }
@@ -76,6 +80,7 @@ impl OpenBlasGuard {
 
 impl Drop for OpenBlasGuard {
     fn drop(&mut self) {
+        #[cfg(stglm_has_openblas)]
         unsafe {
             openblas_set_num_threads(self.previous);
         }
