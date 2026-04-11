@@ -1,0 +1,197 @@
+# stglm — Matlab API Reference
+
+## Build
+
+```matlab
+addpath('matlab');
+build_mex;
+```
+
+Or from a shell:
+
+```bash
+/Applications/MATLAB_R2024b.app/bin/matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
+```
+
+## Dimensions
+
+| Name | Meaning |
+|------|---------|
+| `T` | time points |
+| `p` | nuisance regressors in X |
+| `N` | trials |
+| `B` | basis functions per trial |
+| `K` | classes (derived as `max(labels) + 1`) |
+| `V` | voxels |
+| `M` | permutations |
+
+## Single Fit
+
+```matlab
+betas = stglm_fit(X, C, labels, Y);
+betas = stglm_fit(X, C, labels, Y, opts);
+[betas, diag] = stglm_fit(X, C, labels, Y, opts);
+```
+
+### Inputs
+
+| Arg | Shape | Type | Description |
+|-----|-------|------|-------------|
+| `X` | `(T, p)` | double | Nuisance/shared regressors (intercept, drift, motion) |
+| `C` | `(T, N)` or `(T, B, N)` | double | Trial basis blocks. 2-D for scalar B=1, 3-D for multi-basis |
+| `labels` | `(N,)` | int32 | 0-based class label per trial, values in `0..K-1` |
+| `Y` | `(T, V)` | double | Voxel time series |
+| `opts` | struct | (optional) | Options struct |
+
+**Note on C layout:** Matlab uses `(T, B, N)` — time first, then basis, then trial. This differs from the Python layout `(n, b, t)`.
+
+### Options
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `rank_tol` | double | `1e-10` | Tolerance for numerical rank detection |
+| `voxel_chunk_size` | int | `256` | Voxels processed per chunk |
+
+### Outputs
+
+| Output | Shape | Description |
+|--------|-------|-------------|
+| `betas` | `(N, B, V)` | Per-trial basis coefficient estimates |
+| `diag` | struct | Diagnostics: `invalid_trial_count`, `rank`, `rcond_estimate` |
+
+### Example
+
+```matlab
+t = 8; n = 4; v = 2;
+X = ones(t, 1);
+C = zeros(t, n);
+C(1:2, 1) = [1.0; 0.1];
+C(2:3, 2) = [1.0; 0.1];
+C(3:4, 3) = [1.0; 0.1];
+C(4:5, 4) = [1.0; 0.1];
+labels = int32([0; 1; 0; 1]);
+Y = [0.2 + 0.1*(0:t-1)', 1.0 + 0.2*(0:t-1)'];
+
+[betas, diag] = stglm_fit(X, C, labels, Y);
+size(betas)  % [4 1 2] = (N, B, V)
+```
+
+### Simulated Data Helper
+
+```matlab
+data = stglm_simulated_data(struct('trial_count', 4, 'basis_count', 2, 'voxel_count', 3));
+result = stglm_smoke_real_data(data);
+```
+
+## Permutation Testing
+
+### Prepare
+
+```matlab
+perm = stglm_prepare_permutation_fit(X, C, Y);
+perm = stglm_prepare_permutation_fit(X, C, Y, opts);
+```
+
+Takes the same inputs as `stglm_fit` except `labels`. Returns a `StglmPreparedPermutationFit` handle object.
+
+### Single Permutation Fit
+
+```matlab
+[betas, diag] = perm.fit(labels);
+% betas: (N, B, V)
+```
+
+### Batch Permutation Fit
+
+```matlab
+[betas_null, diag_null] = perm.fit_many(labelings);
+[betas_null, diag_null] = perm.fit_many(labelings, opts);
+```
+
+| Arg | Shape | Type | Description |
+|-----|-------|------|-------------|
+| `labelings` | `(N, M)` | int32 | One relabeling per column |
+| `opts` | struct | (optional) | Batch options |
+
+Batch options:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `num_threads` | int | auto | Thread count |
+| `block_size` | int | auto | Permutations per parallel block |
+
+| Output | Shape | Description |
+|--------|-------|-------------|
+| `betas_null` | `(N, B, V, M)` | All permutation betas |
+| `diag_null` | `1 x M` struct array | Per-permutation diagnostics |
+
+Each `diag_null(i)` has fields: `invalid_trial_count`, `rank`, `rcond_estimate`, `class_count`, `status`
+
+### Cleanup
+
+```matlab
+delete(perm);  % releases native handle
+```
+
+The handle is released automatically when `perm` goes out of scope, but explicit `delete` is recommended for large problems.
+
+### Full Permutation Workflow
+
+```matlab
+addpath('matlab');
+
+% Set up problem
+X = ones(T, 1);
+C = build_trial_basis_blocks(...);  % (T, B, N) or (T, N)
+labels = int32(condition_labels);    % 0-based
+Y = fmri_data;                       % (T, V)
+
+% Observed fit
+[betas_obs, diag_obs] = stglm_fit(X, C, labels, Y);
+
+% Prepare for permutations
+perm = stglm_prepare_permutation_fit(X, C, Y);
+
+% Generate permutations (N x M, one column per permutation)
+M = 5000;
+labelings = int32(zeros(numel(labels), M));
+for i = 1:M
+    labelings(:, i) = labels(randperm(numel(labels)));
+end
+
+% Run batch
+[betas_null, diag_null] = perm.fit_many(labelings);
+
+% Cleanup
+delete(perm);
+
+% betas_obs:  (N, B, V)
+% betas_null: (N, B, V, M)
+```
+
+## NPY Memory-Mapping Utilities
+
+For large permutation runs that write to `.npy` on disk:
+
+```matlab
+% Memory-map a .npy file
+[data, info] = stglm_npy_mmap('permutation_betas.npy');
+% data shape: Matlab reversal of C-order (n, b, v, m)
+% info.raw_shape: original shape [m, v, b, n]
+% info.matlab_shape: reversed shape [n, b, v, m]
+
+% Load diagnostics sidecar
+diag = stglm_load_permutation_diagnostics('permutation_betas.status.npy');
+% diag: 1 x M struct array with status, invalid_trial_count, rank, rcond_estimate, class_count
+```
+
+Only C-order (`fortran_order=False`) float64 `.npy` files are supported.
+
+## Important Notes
+
+- Labels are **0-based** (values `0..K-1`), matching the Python convention
+- `K` (class count) is derived automatically from labels
+- Invalid trials (ill-conditioned block solve) produce NaN betas
+- X, C, and Y must share the same time axis `T`; apply censoring before calling
+- C uses `(T, B, N)` in Matlab vs `(n, b, t)` in Python — time axis differs
+- Output betas are `(N, B, V)` in Matlab vs `(v, b, n)` in Python
