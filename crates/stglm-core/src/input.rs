@@ -82,25 +82,7 @@ impl<'a> FitInputRef<'a> {
             return Err(StglmError::NonFinite { name: "inputs" });
         }
 
-        let min_columns = dims.p.checked_add(dims.k.checked_mul(dims.b).ok_or_else(|| {
-            StglmError::ShapeMismatch {
-                name: "dims",
-                expected: "non-overflowing K*B".to_string(),
-                actual: format!("K={} * B={} overflows", dims.k, dims.b),
-            }
-        })?).ok_or_else(|| StglmError::ShapeMismatch {
-            name: "dims",
-            expected: "non-overflowing p + K*B".to_string(),
-            actual: format!("p={} + K*B={} overflows", dims.p, dims.k * dims.b),
-        })?;
-        if dims.t < min_columns {
-            return Err(StglmError::ShapeMismatch {
-                name: "dims",
-                expected: format!("T >= p + K*B = {min_columns}"),
-                actual: format!("T = {}", dims.t),
-            });
-        }
-
+        let mut active_classes = vec![false; dims.k];
         for (index, &label) in labels.iter().enumerate() {
             if label < 0 || label as usize >= dims.k {
                 return Err(StglmError::InvalidLabel {
@@ -109,6 +91,41 @@ impl<'a> FitInputRef<'a> {
                     n_classes: dims.k,
                 });
             }
+            active_classes[label as usize] = true;
+        }
+
+        let active_class_count = active_classes
+            .into_iter()
+            .filter(|present| *present)
+            .count();
+        let active_class_columns =
+            active_class_count
+                .checked_mul(dims.b)
+                .ok_or_else(|| StglmError::ShapeMismatch {
+                    name: "dims",
+                    expected: "non-overflowing active_class_count*B".to_string(),
+                    actual: format!(
+                        "active_class_count={} * B={} overflows",
+                        active_class_count, dims.b
+                    ),
+                })?;
+        let min_columns =
+            dims.p
+                .checked_add(active_class_columns)
+                .ok_or_else(|| StglmError::ShapeMismatch {
+                    name: "dims",
+                    expected: "non-overflowing p + active_class_count*B".to_string(),
+                    actual: format!(
+                        "p={} + active_class_count*B={} overflows",
+                        dims.p, active_class_columns
+                    ),
+                })?;
+        if dims.t < min_columns {
+            return Err(StglmError::ShapeMismatch {
+                name: "dims",
+                expected: format!("T >= p + active_class_count*B = {min_columns}"),
+                actual: format!("T = {}", dims.t),
+            });
         }
 
         Ok(Self {

@@ -9,11 +9,11 @@ function varargout = stglm_fit(varargin)
 %     C      - (T x B x N) double for multi-basis (B > 1), or
 %              (T x N) double for scalar (B = 1).
 %              Trial basis blocks in trial-major basis-block column order.
-%     labels - (N x 1) int32, 0-based class label per trial, values in 0..K-1
+%     labels - (N-element) int32 vector, 0-based class label per trial, values in 0..K-1
 %     Y      - (T x V) double, voxel time series
 %     opts   - (optional) struct with fields:
 %                rank_tol          - rank tolerance (default 1e-10)
-%                voxel_chunk_size  - voxel processing chunk size (default 128)
+%                voxel_chunk_size  - voxel processing chunk size (default 256)
 %
 %   Outputs:
 %     betas  - (N x B x V) double, per-trial basis coefficient estimates

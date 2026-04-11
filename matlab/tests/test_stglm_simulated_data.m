@@ -31,3 +31,12 @@ verifySize(testCase, result.betas, [4, 2, 2]);
 verifyTrue(testCase, result.comparison.has_reference);
 verifyLessThanOrEqual(testCase, result.comparison.max_abs_error, 1e-10);
 end
+
+function testSimulatedClassCountClampsToTrialCount(testCase)
+data = stglm_simulated_data(struct( ...
+    'trial_count', 4, ...
+    'class_count', 12));
+
+verifyEqual(testCase, data.summary.class_count, 4);
+verifyEqual(testCase, numel(unique(double(data.labels))), 4);
+end

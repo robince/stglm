@@ -7,10 +7,11 @@ timepoints = get_or_default(config, 'timepoints', 48);
 trial_count = get_or_default(config, 'trial_count', 6);
 basis_count = get_or_default(config, 'basis_count', 1);
 voxel_count = get_or_default(config, 'voxel_count', 4);
-class_count = get_or_default(config, 'class_count', min(2, trial_count));
+requested_class_count = get_or_default(config, 'class_count', min(2, trial_count));
 noise_std = get_or_default(config, 'noise_std', 0.0);
 rank_tol = get_or_default(config, 'rank_tol', 1e-10);
 voxel_chunk_size = get_or_default(config, 'voxel_chunk_size', 64);
+class_count = min(requested_class_count, trial_count);
 
 required_timepoints = trial_count * basis_count + 2;
 if timepoints < required_timepoints
