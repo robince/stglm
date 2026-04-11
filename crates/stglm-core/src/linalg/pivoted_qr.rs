@@ -222,7 +222,10 @@ impl Decomposition for PivotedQr {
         }
 
         let mut coeffs = qt_rhs.top_rows(self.rank);
-        coeffs.solve_upper_triangular_in_place(&leading_square(&self.qr_factors, self.rank), self.rank)?;
+        coeffs.solve_upper_triangular_in_place(
+            &leading_square(&self.qr_factors, self.rank),
+            self.rank,
+        )?;
         for col in 0..coeffs.cols() {
             let src_offset = col * coeffs.rows();
             let dst_offset = col * pivoted.rows();
@@ -260,11 +263,12 @@ fn leading_square(matrix: &ColMajorMatrix, rank: usize) -> ColMajorMatrix {
 }
 
 fn pivoted_position(jpvt: &[i32], original_row: usize) -> Result<usize, StglmError> {
-    let original_index = i32::try_from(original_row + 1).map_err(|_| StglmError::ShapeMismatch {
-        name: "selected solution rows",
-        expected: "original row index <= i32::MAX".to_string(),
-        actual: original_row.to_string(),
-    })?;
+    let original_index =
+        i32::try_from(original_row + 1).map_err(|_| StglmError::ShapeMismatch {
+            name: "selected solution rows",
+            expected: "original row index <= i32::MAX".to_string(),
+            actual: original_row.to_string(),
+        })?;
     jpvt.iter()
         .position(|&pivot| pivot == original_index)
         .ok_or_else(|| StglmError::ShapeMismatch {
@@ -274,7 +278,10 @@ fn pivoted_position(jpvt: &[i32], original_row: usize) -> Result<usize, StglmErr
         })
 }
 
-fn solve_r_transpose_unit_rhs(r: &ColMajorMatrix, pivoted_row: usize) -> Result<Vec<f64>, StglmError> {
+fn solve_r_transpose_unit_rhs(
+    r: &ColMajorMatrix,
+    pivoted_row: usize,
+) -> Result<Vec<f64>, StglmError> {
     if pivoted_row >= r.cols() {
         return Err(StglmError::ShapeMismatch {
             name: "selected solution rows",

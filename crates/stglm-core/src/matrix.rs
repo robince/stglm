@@ -98,7 +98,10 @@ impl ColMajorMatrix {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn transpose_gemm(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+    pub(crate) fn transpose_gemm(
+        &self,
+        rhs: &ColMajorMatrix,
+    ) -> Result<ColMajorMatrix, StglmError> {
         if self.rows != rhs.rows {
             return Err(StglmError::ShapeMismatch {
                 name: "matrix transpose multiplication",

@@ -124,10 +124,12 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     };
 
     let x_len = checked_len2(args.dims.t, args.dims.p).ok_or(STGLM_STATUS_INVALID_INPUT)?;
-    let c_len = checked_len3(args.dims.t, args.dims.n, args.dims.b).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let c_len =
+        checked_len3(args.dims.t, args.dims.n, args.dims.b).ok_or(STGLM_STATUS_INVALID_INPUT)?;
     let labels_len = args.dims.n;
     let y_len = checked_len2(args.dims.t, args.dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
-    let out_len = checked_len3(args.dims.n, args.dims.b, args.dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let out_len =
+        checked_len3(args.dims.n, args.dims.b, args.dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
 
     if x_len == 0 || c_len == 0 || labels_len == 0 || y_len == 0 || out_len == 0 {
         return Err(STGLM_STATUS_INVALID_INPUT);
@@ -142,30 +144,31 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     let x = ColMajorMatrix::from_vec(
         args.dims.t,
         args.dims.p,
-        unsafe { copy_const_slice(args.x, x_len) }.to_vec(),
+        unsafe { as_const_slice(args.x, x_len) }.to_vec(),
     )
     .map_err(map_core_error)?;
     let c = ColMajorTensor3::from_vec(
         args.dims.t,
         args.dims.n,
         args.dims.b,
-        unsafe { copy_const_slice(args.c, c_len) }.to_vec(),
+        unsafe { as_const_slice(args.c, c_len) }.to_vec(),
     )
     .map_err(map_core_error)?;
-    let labels = unsafe { copy_const_slice(args.labels, labels_len) }.to_vec();
+    let labels = unsafe { as_const_slice(args.labels, labels_len) }.to_vec();
     let y = ColMajorMatrix::from_vec(
         args.dims.t,
         args.dims.v,
-        unsafe { copy_const_slice(args.y, y_len) }.to_vec(),
+        unsafe { as_const_slice(args.y, y_len) }.to_vec(),
     )
     .map_err(map_core_error)?;
 
-    let result = fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
+    let result =
+        fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
     if result.betas.len() != out_len {
         return Err(STGLM_STATUS_INTERNAL_ERROR);
     }
 
-    unsafe { copy_mut_slice(args.out_betas, out_len) }.copy_from_slice(&result.betas);
+    unsafe { as_mut_slice(args.out_betas, out_len) }.copy_from_slice(&result.betas);
     if !args.out_diag.is_null() {
         write_diag(args.out_diag, map_diag(&result.diagnostics));
     }
@@ -200,7 +203,7 @@ fn validate_mut_ptr<T>(ptr: *mut T, len: usize) -> Result<(), i32> {
 /// The caller must ensure that `ptr` is valid for reads of `len` properly
 /// aligned initialized `T` values and that the memory remains valid for the
 /// returned slice lifetime.
-unsafe fn copy_const_slice<'a, T: Copy>(ptr: *const T, len: usize) -> &'a [T] {
+unsafe fn as_const_slice<'a, T: Copy>(ptr: *const T, len: usize) -> &'a [T] {
     unsafe { slice::from_raw_parts(ptr, len) }
 }
 
@@ -210,10 +213,15 @@ unsafe fn copy_const_slice<'a, T: Copy>(ptr: *const T, len: usize) -> &'a [T] {
 /// properly aligned initialized `T` values, that the memory remains valid for
 /// the returned slice lifetime, and that the returned slice is uniquely owned
 /// for that lifetime.
-unsafe fn copy_mut_slice<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
+unsafe fn as_mut_slice<'a, T>(ptr: *mut T, len: usize) -> &'a mut [T] {
     unsafe { slice::from_raw_parts_mut(ptr, len) }
 }
 
+/// # Safety
+///
+/// The caller must ensure `ptr` is non-null, properly aligned, and valid for
+/// writes of one `StglmDiag`. All call sites guard with a `!ptr.is_null()`
+/// check before invoking this function.
 fn write_diag(ptr: *mut StglmDiag, diag: StglmDiag) {
     unsafe {
         *ptr = diag;

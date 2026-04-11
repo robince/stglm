@@ -8,13 +8,8 @@ use support::{small_scalar_fixture, trialwise_direct_ols};
 #[test]
 fn rejects_out_of_range_labels() {
     let x = ColMajorMatrix::from_vec(4, 1, vec![1.0, 1.0, 1.0, 1.0]).unwrap();
-    let c = ColMajorTensor3::from_vec(
-        4,
-        2,
-        1,
-        vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-    )
-    .unwrap();
+    let c =
+        ColMajorTensor3::from_vec(4, 2, 1, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
     let y = ColMajorMatrix::from_vec(4, 1, vec![0.1, 0.2, 0.3, 0.4]).unwrap();
     let dims = ProblemDims {
         t: 4,
@@ -52,13 +47,8 @@ fn accepts_trial_major_basis_column_order_for_t_b_n_layout() {
 #[test]
 fn rejects_non_finite_values_and_shape_mismatches() {
     let x = ColMajorMatrix::from_vec(4, 1, vec![1.0, 1.0, f64::NAN, 1.0]).unwrap();
-    let c = ColMajorTensor3::from_vec(
-        4,
-        2,
-        1,
-        vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-    )
-    .unwrap();
+    let c =
+        ColMajorTensor3::from_vec(4, 2, 1, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]).unwrap();
     let y = ColMajorMatrix::from_vec(4, 1, vec![0.1, 0.2, 0.3, 0.4]).unwrap();
     let dims = ProblemDims {
         t: 4,
@@ -91,9 +81,31 @@ fn rejects_non_finite_values_and_shape_mismatches() {
 }
 
 #[test]
+fn accepts_label_gaps_when_effective_class_count_fits() {
+    let x = ColMajorMatrix::from_vec(3, 1, vec![1.0, 1.0, 1.0]).unwrap();
+    let c = ColMajorTensor3::from_vec(3, 2, 1, vec![1.0, 0.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+    let y = ColMajorMatrix::from_vec(3, 1, vec![0.1, 0.2, 0.3]).unwrap();
+    let dims = ProblemDims {
+        t: 3,
+        p: 1,
+        n: 2,
+        b: 1,
+        k: 3,
+        v: 1,
+    };
+
+    let input = FitInputRef::new(&x, &c, &[0, 2], &y, dims, FitOptions::default());
+
+    assert!(input.is_ok());
+}
+
+#[test]
 fn direct_ols_reference_returns_one_value_per_trial() {
     let fixture = small_scalar_fixture();
     let direct = trialwise_direct_ols(&fixture);
 
-    assert_eq!(direct.len(), fixture.dims.n * fixture.dims.b * fixture.dims.v);
+    assert_eq!(
+        direct.len(),
+        fixture.dims.n * fixture.dims.b * fixture.dims.v
+    );
 }

@@ -25,8 +25,7 @@ fn openblas_root() -> Option<PathBuf> {
     if let Some(path) = env::var_os("OPENBLAS_DIR") {
         return Some(PathBuf::from(path));
     }
-    existing_dir("/opt/homebrew/opt/openblas")
-        .or_else(|| existing_dir("/usr/local/opt/openblas"))
+    existing_dir("/opt/homebrew/opt/openblas").or_else(|| existing_dir("/usr/local/opt/openblas"))
 }
 
 fn existing_dir(path: &str) -> Option<PathBuf> {

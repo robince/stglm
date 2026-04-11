@@ -56,6 +56,48 @@ pub fn singleton_class_fixture() -> Fixture {
     fixture
 }
 
+/// Fixture where one trial is the sole member of its class, making G_i
+/// singular. Used to verify that invalid trials produce NaN output.
+#[allow(dead_code)]
+pub fn degenerate_trial_fixture() -> Fixture {
+    // 3 trials, labels [0, 1, 0]: trial 1 is sole member of class 1,
+    // so S_1 = C_1 and QC_1 = 0, making G_1 singular.
+    let t = 6;
+    let x = ColMajorMatrix::from_vec(t, 1, vec![1.0; t]).unwrap();
+    let c = ColMajorTensor3::from_vec(
+        t,
+        3,
+        1,
+        vec![
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            0.0,
+        ],
+    )
+    .unwrap();
+    let y = ColMajorMatrix::from_vec(
+        t,
+        2,
+        vec![0.2, 0.4, 0.8, 0.0, 0.0, 0.0, 1.0, 1.2, 1.4, 0.0, 0.0, 0.0],
+    )
+    .unwrap();
+    let dims = ProblemDims {
+        t,
+        p: 1,
+        n: 3,
+        b: 1,
+        k: 2,
+        v: 2,
+    };
+    Fixture {
+        x,
+        c,
+        labels: vec![0, 1, 0],
+        y,
+        dims,
+        opts: FitOptions::default(),
+    }
+}
+
 #[allow(dead_code)]
 pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
     let mut out = vec![0.0; fixture.dims.n * fixture.dims.b * fixture.dims.v];
@@ -69,9 +111,9 @@ pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
             let y = DVector::from_column_slice(
                 &fixture.y.as_slice()[voxel * fixture.dims.t..(voxel + 1) * fixture.dims.t],
             );
-            let beta = svd
-                .solve(&y, 1e-12)
-                .unwrap_or_else(|err| panic!("direct OLS solve failed for trial {trial}, voxel {voxel}: {err}"));
+            let beta = svd.solve(&y, 1e-12).unwrap_or_else(|err| {
+                panic!("direct OLS solve failed for trial {trial}, voxel {voxel}: {err}")
+            });
 
             for basis in 0..fixture.dims.b {
                 let out_index = trial + fixture.dims.n * (basis + fixture.dims.b * voxel);
@@ -83,71 +125,51 @@ pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
     out
 }
 
+/// Build OLS test fixtures with 4 trials and labels [0,1,0,1] so that every
+/// class has at least 2 members (no singleton-class degeneracy).
 fn fixture_with_basis(basis: usize) -> Fixture {
-    let (t, c_data, y_data) = match basis {
-        1 => (
-            6,
-            vec![
-                1.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 1.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-            ],
-            vec![
-                0.2, 0.4, 0.8, 0.0, 0.0, 0.0, //
-                1.0, 1.2, 1.4, 0.0, 0.0, 0.0,
-            ],
-        ),
-        2 => (
-            8,
-            vec![
-                1.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 1.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 1.0, 0.0, 0.1, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 1.0, 0.0, 0.2, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.3, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.4,
-            ],
-            vec![
-                0.2, 0.4, 0.8, 1.1, 0.5, 0.7, 0.6, 0.9, //
-                1.0, 1.2, 1.4, 1.6, 0.9, 1.1, 1.3, 1.5,
-            ],
-        ),
-        3 => (
-            12,
-            vec![
-                1.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.0, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.1, 0.0, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.2, 0.0, //
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3,
-            ],
-            vec![
-                0.2, 0.4, 0.8, 1.1, 0.5, 0.7, 0.3, 0.6, 0.9, 0.4, 0.8, 1.2, //
-                1.0, 1.2, 1.4, 1.6, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9, 2.1, 2.3,
-            ],
-        ),
-        _ => unreachable!("fixture basis must be 1, 2, or 3"),
-    };
+    let n = 4;
+    let k = 2;
+    // T must be > p + K*B (for non-degenerate base matrix) and large enough
+    // to fit non-overlapping trial spike patterns.
+    let t = (1 + k * basis + basis + 1).max(n * basis + basis).max(8);
+
     let x = ColMajorMatrix::from_vec(t, 1, vec![1.0; t]).unwrap();
-    let c = ColMajorTensor3::from_vec(t, 3, basis, c_data).unwrap();
+
+    let mut c_data = vec![0.0; t * n * basis];
+    for trial in 0..n {
+        for b in 0..basis {
+            let col = trial * basis + b;
+            let main_row = trial * basis + b;
+            c_data[col * t + main_row] = 1.0;
+            let decay_row = trial * basis + b + basis;
+            if decay_row < t {
+                c_data[col * t + decay_row] = 0.1 * (b + 1) as f64;
+            }
+        }
+    }
+    let c = ColMajorTensor3::from_vec(t, n, basis, c_data).unwrap();
+
+    let mut y_data = vec![0.0; t * 2];
+    for i in 0..t {
+        y_data[i] = 0.2 + 0.1 * i as f64;
+        y_data[t + i] = 1.0 + 0.2 * i as f64;
+    }
     let y = ColMajorMatrix::from_vec(t, 2, y_data).unwrap();
+
     let dims = ProblemDims {
         t,
         p: 1,
-        n: 3,
+        n,
         b: basis,
-        k: 2,
+        k,
         v: 2,
     };
 
     Fixture {
         x,
         c,
-        labels: vec![0, 1, 0],
+        labels: vec![0, 1, 0, 1],
         y,
         dims,
         opts: FitOptions::default(),
@@ -168,7 +190,14 @@ fn synthetic_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixtur
 
     let labels = (0..n).map(|trial| (trial % k) as i32).collect::<Vec<_>>();
     let y = ColMajorMatrix::from_vec(t, v, vec![0.25; t * v]).unwrap();
-    let dims = ProblemDims { t, p: 1, n, b, k, v };
+    let dims = ProblemDims {
+        t,
+        p: 1,
+        n,
+        b,
+        k,
+        v,
+    };
 
     Fixture {
         x,
@@ -195,7 +224,10 @@ fn build_trial_design(fixture: &Fixture, trial: usize) -> DMatrix<f64> {
             let mut class_sum = vec![0.0; fixture.dims.t];
             for other_trial in 0..fixture.dims.n {
                 if other_trial != trial && fixture.labels[other_trial] as usize == class {
-                    for (dst, src) in class_sum.iter_mut().zip(fixture.c.column(other_trial, basis)) {
+                    for (dst, src) in class_sum
+                        .iter_mut()
+                        .zip(fixture.c.column(other_trial, basis))
+                    {
                         *dst += *src;
                     }
                 }

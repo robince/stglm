@@ -101,7 +101,10 @@ fn active_class_blocks(input: &FitInputRef<'_>) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn build_class_sums(input: &FitInputRef<'_>, active_class_blocks: &[Option<usize>]) -> ColMajorMatrix {
+fn build_class_sums(
+    input: &FitInputRef<'_>,
+    active_class_blocks: &[Option<usize>],
+) -> ColMajorMatrix {
     let dims = input.dims();
     let active_class_count = active_class_blocks.iter().flatten().count();
     let mut s_flat = ColMajorMatrix::zeros(dims.t, active_class_count * dims.b)
@@ -110,7 +113,10 @@ fn build_class_sums(input: &FitInputRef<'_>, active_class_blocks: &[Option<usize
         let class = input.labels()[trial] as usize;
         let active_block = active_class_blocks[class].expect("labeled classes are active");
         for basis in 0..dims.b {
-            s_flat.add_column_in_place(active_block * dims.b + basis, input.c().column(trial, basis));
+            s_flat.add_column_in_place(
+                active_block * dims.b + basis,
+                input.c().column(trial, basis),
+            );
         }
     }
     s_flat
@@ -180,9 +186,16 @@ fn build_trial_corrections(
         let c_trial = trial_basis_matrix(input.c(), trial);
         let v_trial = v_flat.column_block(trial * dims.b, dims.b);
         let uc = u_class.gemm(&c_trial)?;
+        // The spec defines G_i = C_i^T V_i, but V_i = Q C_i where Q is the
+        // symmetric idempotent projector, so V_i^T V_i = C_i^T Q^T Q C_i
+        // = C_i^T Q C_i = G_i. Computing V_i^T V_i avoids forming C_i
+        // separately.
         let gram = v_trial.transpose_gemm(&v_trial)?;
 
         if let Some(gram_inv) = invert_square(&gram, input.opts().rank_tol)? {
+            // The spec defines R_i = G_i^{-1}(I - M_i) and applies R_i^T P_i.
+            // We store (I - M_i) G_i^{-1} instead and apply R * P directly,
+            // which yields the same result: ((I-M) G^{-1}) P = R_spec^T P.
             let r_block = identity_minus(&uc).gemm(&gram_inv)?;
             let block_len = dims.b * dims.b;
             let offset = trial * block_len;
@@ -200,8 +213,7 @@ fn trial_basis_matrix(c: &ColMajorTensor3, trial: usize) -> ColMajorMatrix {
         ColMajorMatrix::zeros(rows, c.basis()).expect("validated trial basis matrix shape");
     for basis in 0..c.basis() {
         let dst_offset = basis * rows;
-        out.as_mut_slice()[dst_offset..dst_offset + rows]
-            .copy_from_slice(c.column(trial, basis));
+        out.as_mut_slice()[dst_offset..dst_offset + rows].copy_from_slice(c.column(trial, basis));
     }
     out
 }
@@ -242,11 +254,13 @@ fn invert_square(
         expected: "non-overflowing augmented width".to_string(),
         actual: format!("{n} * 2 overflowed"),
     })?;
-    let total = n.checked_mul(width).ok_or_else(|| StglmError::ShapeMismatch {
-        name: "square inverse",
-        expected: "non-overflowing augmented allocation".to_string(),
-        actual: format!("{n} * {width} overflowed"),
-    })?;
+    let total = n
+        .checked_mul(width)
+        .ok_or_else(|| StglmError::ShapeMismatch {
+            name: "square inverse",
+            expected: "non-overflowing augmented allocation".to_string(),
+            actual: format!("{n} * {width} overflowed"),
+        })?;
     let mut aug = vec![0.0; total];
 
     for row in 0..n {
