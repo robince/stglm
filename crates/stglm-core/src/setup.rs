@@ -101,7 +101,10 @@ fn active_class_blocks(input: &FitInputRef<'_>) -> Vec<Option<usize>> {
         .collect()
 }
 
-fn build_class_sums(input: &FitInputRef<'_>, active_class_blocks: &[Option<usize>]) -> ColMajorMatrix {
+fn build_class_sums(
+    input: &FitInputRef<'_>,
+    active_class_blocks: &[Option<usize>],
+) -> ColMajorMatrix {
     let dims = input.dims();
     let active_class_count = active_class_blocks.iter().flatten().count();
     let mut s_flat = ColMajorMatrix::zeros(dims.t, active_class_count * dims.b)
@@ -110,7 +113,10 @@ fn build_class_sums(input: &FitInputRef<'_>, active_class_blocks: &[Option<usize
         let class = input.labels()[trial] as usize;
         let active_block = active_class_blocks[class].expect("labeled classes are active");
         for basis in 0..dims.b {
-            s_flat.add_column_in_place(active_block * dims.b + basis, input.c().column(trial, basis));
+            s_flat.add_column_in_place(
+                active_block * dims.b + basis,
+                input.c().column(trial, basis),
+            );
         }
     }
     s_flat
@@ -207,8 +213,7 @@ fn trial_basis_matrix(c: &ColMajorTensor3, trial: usize) -> ColMajorMatrix {
         ColMajorMatrix::zeros(rows, c.basis()).expect("validated trial basis matrix shape");
     for basis in 0..c.basis() {
         let dst_offset = basis * rows;
-        out.as_mut_slice()[dst_offset..dst_offset + rows]
-            .copy_from_slice(c.column(trial, basis));
+        out.as_mut_slice()[dst_offset..dst_offset + rows].copy_from_slice(c.column(trial, basis));
     }
     out
 }
@@ -249,11 +254,13 @@ fn invert_square(
         expected: "non-overflowing augmented width".to_string(),
         actual: format!("{n} * 2 overflowed"),
     })?;
-    let total = n.checked_mul(width).ok_or_else(|| StglmError::ShapeMismatch {
-        name: "square inverse",
-        expected: "non-overflowing augmented allocation".to_string(),
-        actual: format!("{n} * {width} overflowed"),
-    })?;
+    let total = n
+        .checked_mul(width)
+        .ok_or_else(|| StglmError::ShapeMismatch {
+            name: "square inverse",
+            expected: "non-overflowing augmented allocation".to_string(),
+            actual: format!("{n} * {width} overflowed"),
+        })?;
     let mut aug = vec![0.0; total];
 
     for row in 0..n {

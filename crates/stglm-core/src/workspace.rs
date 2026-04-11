@@ -42,7 +42,6 @@ impl<'a> ProblemData<'a> {
     pub(crate) fn class_sum_offset(&self) -> usize {
         self.dims.p
     }
-
 }
 
 fn flatten_trial_blocks(c: &ColMajorTensor3) -> Result<ColMajorMatrix, StglmError> {

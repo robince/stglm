@@ -109,7 +109,11 @@ fn rank_estimate_scales_with_factorization_magnitude() {
 
     assert_eq!(qr_small.rank(), 1);
     assert_eq!(qr_large.rank(), 1);
-    assert_relative_eq!(qr_small.rcond_estimate(), qr_large.rcond_estimate(), epsilon = 1.0e-12);
+    assert_relative_eq!(
+        qr_small.rcond_estimate(),
+        qr_large.rcond_estimate(),
+        epsilon = 1.0e-12
+    );
 }
 
 #[test]

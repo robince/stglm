@@ -10,9 +10,15 @@ fn repeated_one_shot_fit_matches_direct_ols_under_label_permutations() {
 
     for labels in [vec![0, 1, 0, 1], vec![1, 0, 1, 0], vec![0, 0, 1, 1]] {
         fixture.labels = labels;
-        let fit =
-            fit_class_lss(&fixture.x, &fixture.c, &fixture.labels, &fixture.y, fixture.dims, fixture.opts)
-                .unwrap();
+        let fit = fit_class_lss(
+            &fixture.x,
+            &fixture.c,
+            &fixture.labels,
+            &fixture.y,
+            fixture.dims,
+            fixture.opts,
+        )
+        .unwrap();
         let direct = trialwise_direct_ols(&fixture);
 
         for (lhs, rhs) in fit.betas.iter().zip(direct.iter()) {

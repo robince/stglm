@@ -1,13 +1,13 @@
+pub(crate) mod apply;
 pub mod error;
+pub mod fit;
 pub mod input;
 pub mod linalg;
 pub mod matrix;
+pub(crate) mod scalar;
+pub(crate) mod setup;
 pub mod types;
 pub(crate) mod workspace;
-pub(crate) mod setup;
-pub(crate) mod apply;
-pub(crate) mod scalar;
-pub mod fit;
 
 pub use error::StglmError;
 pub use fit::fit_class_lss;

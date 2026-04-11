@@ -69,22 +69,25 @@ pub fn degenerate_trial_fixture() -> Fixture {
         3,
         1,
         vec![
-            1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+            0.0,
         ],
     )
     .unwrap();
     let y = ColMajorMatrix::from_vec(
         t,
         2,
-        vec![
-            0.2, 0.4, 0.8, 0.0, 0.0, 0.0,
-            1.0, 1.2, 1.4, 0.0, 0.0, 0.0,
-        ],
+        vec![0.2, 0.4, 0.8, 0.0, 0.0, 0.0, 1.0, 1.2, 1.4, 0.0, 0.0, 0.0],
     )
     .unwrap();
-    let dims = ProblemDims { t, p: 1, n: 3, b: 1, k: 2, v: 2 };
+    let dims = ProblemDims {
+        t,
+        p: 1,
+        n: 3,
+        b: 1,
+        k: 2,
+        v: 2,
+    };
     Fixture {
         x,
         c,
@@ -108,9 +111,9 @@ pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
             let y = DVector::from_column_slice(
                 &fixture.y.as_slice()[voxel * fixture.dims.t..(voxel + 1) * fixture.dims.t],
             );
-            let beta = svd
-                .solve(&y, 1e-12)
-                .unwrap_or_else(|err| panic!("direct OLS solve failed for trial {trial}, voxel {voxel}: {err}"));
+            let beta = svd.solve(&y, 1e-12).unwrap_or_else(|err| {
+                panic!("direct OLS solve failed for trial {trial}, voxel {voxel}: {err}")
+            });
 
             for basis in 0..fixture.dims.b {
                 let out_index = trial + fixture.dims.n * (basis + fixture.dims.b * voxel);
@@ -154,7 +157,14 @@ fn fixture_with_basis(basis: usize) -> Fixture {
     }
     let y = ColMajorMatrix::from_vec(t, 2, y_data).unwrap();
 
-    let dims = ProblemDims { t, p: 1, n, b: basis, k, v: 2 };
+    let dims = ProblemDims {
+        t,
+        p: 1,
+        n,
+        b: basis,
+        k,
+        v: 2,
+    };
 
     Fixture {
         x,
@@ -180,7 +190,14 @@ fn synthetic_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixtur
 
     let labels = (0..n).map(|trial| (trial % k) as i32).collect::<Vec<_>>();
     let y = ColMajorMatrix::from_vec(t, v, vec![0.25; t * v]).unwrap();
-    let dims = ProblemDims { t, p: 1, n, b, k, v };
+    let dims = ProblemDims {
+        t,
+        p: 1,
+        n,
+        b,
+        k,
+        v,
+    };
 
     Fixture {
         x,
@@ -207,7 +224,10 @@ fn build_trial_design(fixture: &Fixture, trial: usize) -> DMatrix<f64> {
             let mut class_sum = vec![0.0; fixture.dims.t];
             for other_trial in 0..fixture.dims.n {
                 if other_trial != trial && fixture.labels[other_trial] as usize == class {
-                    for (dst, src) in class_sum.iter_mut().zip(fixture.c.column(other_trial, basis)) {
+                    for (dst, src) in class_sum
+                        .iter_mut()
+                        .zip(fixture.c.column(other_trial, basis))
+                    {
                         *dst += *src;
                     }
                 }

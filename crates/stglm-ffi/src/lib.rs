@@ -124,10 +124,12 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     };
 
     let x_len = checked_len2(args.dims.t, args.dims.p).ok_or(STGLM_STATUS_INVALID_INPUT)?;
-    let c_len = checked_len3(args.dims.t, args.dims.n, args.dims.b).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let c_len =
+        checked_len3(args.dims.t, args.dims.n, args.dims.b).ok_or(STGLM_STATUS_INVALID_INPUT)?;
     let labels_len = args.dims.n;
     let y_len = checked_len2(args.dims.t, args.dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
-    let out_len = checked_len3(args.dims.n, args.dims.b, args.dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let out_len =
+        checked_len3(args.dims.n, args.dims.b, args.dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
 
     if x_len == 0 || c_len == 0 || labels_len == 0 || y_len == 0 || out_len == 0 {
         return Err(STGLM_STATUS_INVALID_INPUT);
@@ -160,7 +162,8 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     )
     .map_err(map_core_error)?;
 
-    let result = fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
+    let result =
+        fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
     if result.betas.len() != out_len {
         return Err(STGLM_STATUS_INTERNAL_ERROR);
     }

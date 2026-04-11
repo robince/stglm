@@ -4,9 +4,7 @@ use stglm_ffi::{stglm_fit_class_lss, StglmDiag, StglmDims, StglmOptions, STGLM_S
 fn ffi_fit_returns_success_for_small_problem() {
     let x = [1.0; 6];
     let c = [
-        1.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 1.0, 0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
     ];
     let labels = [0_i32, 1, 0];
     let y = [0.2, 0.4, 0.8, 0.0, 0.0, 0.0];
