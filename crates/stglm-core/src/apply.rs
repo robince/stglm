@@ -1,15 +1,33 @@
 use crate::error::StglmError;
 use crate::matrix::ColMajorMatrix;
 use crate::setup::SetupWorkspace;
-use crate::types::{FitDiagnostics, FitOutput, ProblemDims};
+use crate::types::{FitDiagnostics, ProblemDims};
 
-pub(crate) fn apply_workspace(
+pub(crate) fn apply_workspace_into(
     workspace: &SetupWorkspace,
     y: &ColMajorMatrix,
     dims: ProblemDims,
     voxel_chunk_size: usize,
-) -> Result<FitOutput, StglmError> {
-    let mut betas = vec![f64::NAN; dims.n * dims.b * dims.v];
+    out_betas: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
+    let expected_len = dims
+        .n
+        .checked_mul(dims.b)
+        .and_then(|value| value.checked_mul(dims.v))
+        .ok_or_else(|| StglmError::ShapeMismatch {
+            name: "betas",
+            expected: "non-overflowing n * b * v".to_string(),
+            actual: format!("{} * {} * {} overflows", dims.n, dims.b, dims.v),
+        })?;
+    if out_betas.len() != expected_len {
+        return Err(StglmError::ShapeMismatch {
+            name: "betas",
+            expected: format!("{expected_len} values"),
+            actual: format!("{} values", out_betas.len()),
+        });
+    }
+
+    out_betas.fill(f64::NAN);
     for (chunk_index, y_chunk) in y.column_chunks(voxel_chunk_size).into_iter().enumerate() {
         let u_proj = workspace.u_flat().gemm(&y_chunk)?;
         let p_flat = workspace.v_flat().transpose_gemm(&y_chunk)?;
@@ -26,7 +44,7 @@ pub(crate) fn apply_workspace(
             let trial_row_offset = trial * dims.b;
             let r_block = workspace.r_block_slice(trial);
             accumulate_trial_chunk(
-                &mut betas,
+                out_betas,
                 dims,
                 chunk_index,
                 voxel_chunk_size,
@@ -42,14 +60,10 @@ pub(crate) fn apply_workspace(
         }
     }
 
-    Ok(FitOutput {
-        betas,
-        dims,
-        diagnostics: FitDiagnostics {
-            invalid_trial_count: workspace.valid().iter().filter(|&&ok| !ok).count(),
-            rank: workspace.diagnostics().rank,
-            rcond_estimate: workspace.diagnostics().rcond_estimate,
-        },
+    Ok(FitDiagnostics {
+        invalid_trial_count: workspace.valid().iter().filter(|&&ok| !ok).count(),
+        rank: workspace.diagnostics().rank,
+        rcond_estimate: workspace.diagnostics().rcond_estimate,
     })
 }
 

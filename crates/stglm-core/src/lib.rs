@@ -17,8 +17,8 @@ pub use fit::FitInputRef;
 pub use matrix::{ColMajorMatrix, ColMajorTensor3};
 pub use permutation::PreparedPermutationProblem;
 pub use types::{
-    FitDiagnostics, FitOptions, FitOutput, PermutationBatchOutput, PermutationFitDiagnostics,
-    PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
-    STGLM_STATUS_INVALID_LABEL, STGLM_STATUS_INVALID_OPTION, STGLM_STATUS_NONFINITE_INPUT,
-    STGLM_STATUS_OK, STGLM_STATUS_SHAPE_MISMATCH,
+    FitDiagnostics, FitOptions, FitOutput, PermutationBatchOptions, PermutationBatchOutput,
+    PermutationFitDiagnostics, PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR,
+    STGLM_STATUS_INVALID_INPUT, STGLM_STATUS_INVALID_LABEL, STGLM_STATUS_INVALID_OPTION,
+    STGLM_STATUS_NONFINITE_INPUT, STGLM_STATUS_OK, STGLM_STATUS_SHAPE_MISMATCH,
 };

@@ -4,7 +4,8 @@ use std::{panic, ptr};
 
 use stglm_core::{
     fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions,
-    PreparedPermutationProblem, ProblemDims, StglmError,
+    PermutationBatchOptions, PermutationFitDiagnostics, PreparedPermutationProblem, ProblemDims,
+    StglmError,
 };
 
 pub use stglm_core::{
@@ -57,6 +58,16 @@ pub struct StglmPermDiag {
     pub rcond_estimate: f64,
     pub class_count: u64,
     pub status: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StglmPermBatchOptions {
+    pub num_threads: usize,
+    pub block_size: usize,
+    pub has_num_threads: u8,
+    pub has_block_size: u8,
+    pub reserved: [u8; 6],
 }
 
 pub struct StglmPermHandle {
@@ -198,7 +209,45 @@ pub unsafe extern "C" fn stglm_perm_fit_many(
     out_diags: *mut StglmPermDiag,
 ) -> i32 {
     match panic::catch_unwind(|| {
-        perm_fit_many_ffi(handle, labelings, permutation_count, out_betas, out_diags)
+        perm_fit_many_ffi(
+            handle,
+            labelings,
+            permutation_count,
+            out_betas,
+            out_diags,
+            PermutationBatchOptions::default(),
+        )
+    }) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STGLM_STATUS_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+///
+/// Same safety contract as [`stglm_perm_fit_many`]. `batch_opts` may be null;
+/// when non-null it must point to initialized [`StglmPermBatchOptions`]
+/// storage that remains valid for the duration of the call.
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_fit_many_with_options(
+    handle: *const StglmPermHandle,
+    labelings: *const i32,
+    permutation_count: usize,
+    out_betas: *mut f64,
+    out_diags: *mut StglmPermDiag,
+    batch_opts: *const StglmPermBatchOptions,
+) -> i32 {
+    match panic::catch_unwind(|| {
+        let options = parse_batch_options(batch_opts)?;
+        perm_fit_many_ffi(
+            handle,
+            labelings,
+            permutation_count,
+            out_betas,
+            out_diags,
+            options,
+        )
     }) {
         Ok(Ok(())) => STGLM_STATUS_OK,
         Ok(Err(status)) => status,
@@ -220,7 +269,37 @@ pub unsafe extern "C" fn stglm_perm_fit_many_to_npy(
     output_path: *const std::os::raw::c_char,
 ) -> i32 {
     match panic::catch_unwind(|| {
-        perm_fit_many_to_npy_ffi(handle, labelings, permutation_count, output_path)
+        perm_fit_many_to_npy_ffi(
+            handle,
+            labelings,
+            permutation_count,
+            output_path,
+            PermutationBatchOptions::default(),
+        )
+    }) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STGLM_STATUS_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+///
+/// Same safety contract as [`stglm_perm_fit_many_to_npy`]. `batch_opts` may be
+/// null; when non-null it must point to initialized
+/// [`StglmPermBatchOptions`] storage that remains valid for the duration of
+/// the call.
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_fit_many_to_npy_with_options(
+    handle: *const StglmPermHandle,
+    labelings: *const i32,
+    permutation_count: usize,
+    output_path: *const std::os::raw::c_char,
+    batch_opts: *const StglmPermBatchOptions,
+) -> i32 {
+    match panic::catch_unwind(|| {
+        let options = parse_batch_options(batch_opts)?;
+        perm_fit_many_to_npy_ffi(handle, labelings, permutation_count, output_path, options)
     }) {
         Ok(Ok(())) => STGLM_STATUS_OK,
         Ok(Err(status)) => status,
@@ -389,9 +468,13 @@ fn perm_fit_many_ffi(
     permutation_count: usize,
     out_betas: *mut f64,
     out_diags: *mut StglmPermDiag,
+    batch_options: PermutationBatchOptions,
 ) -> Result<(), i32> {
     let handle = validate_handle(handle)?;
     let handle = unsafe { handle.as_ref() };
+    if permutation_count == 0 {
+        return Ok(());
+    }
     let labels_len = handle
         .trial_count
         .checked_mul(permutation_count)
@@ -402,10 +485,6 @@ fn perm_fit_many_ffi(
         .checked_mul(permutation_count)
         .ok_or(STGLM_STATUS_INVALID_INPUT)?;
 
-    if permutation_count == 0 {
-        return Ok(());
-    }
-
     validate_const_ptr(labelings, labels_len)?;
     validate_mut_ptr(out_betas, out_len)?;
     if !out_diags.is_null() {
@@ -413,59 +492,16 @@ fn perm_fit_many_ffi(
     }
 
     let labelings = unsafe { as_const_slice(labelings, labels_len) };
-    for (index, &label) in labelings.iter().enumerate() {
-        if label < 0 {
-            return Err(map_core_error(StglmError::InvalidLabel {
-                index,
-                value: label,
-                n_classes: 0,
-            }));
-        }
-    }
-
+    let output = handle
+        .inner
+        .fit_many_with_options(labelings, permutation_count, batch_options)
+        .map_err(map_core_error)?;
     let out_betas_slice = unsafe { as_mut_slice(out_betas, out_len) };
-
-    for permutation_index in 0..permutation_count {
-        let labels_start = permutation_index * handle.trial_count;
-        let labels_end = labels_start + handle.trial_count;
-        let labels = &labelings[labels_start..labels_end];
-        let beta_start = permutation_index * single_len;
-        let beta_end = beta_start + single_len;
-
-        let class_count = labels
-            .iter()
-            .copied()
-            .max()
-            .map(|value| value as u64 + 1)
-            .unwrap_or(0);
-
-        let diag = match handle.inner.fit(labels) {
-            Ok(result) => {
-                out_betas_slice[beta_start..beta_end].copy_from_slice(&result.betas);
-                StglmPermDiag {
-                    invalid_trial_count: u64::try_from(result.diagnostics.invalid_trial_count)
-                        .unwrap_or(u64::MAX),
-                    rank: u64::try_from(result.diagnostics.rank).unwrap_or(u64::MAX),
-                    rcond_estimate: result.diagnostics.rcond_estimate,
-                    class_count,
-                    status: STGLM_STATUS_OK,
-                }
-            }
-            Err(err) => {
-                out_betas_slice[beta_start..beta_end].fill(f64::NAN);
-                StglmPermDiag {
-                    invalid_trial_count: 0,
-                    rank: 0,
-                    rcond_estimate: f64::NAN,
-                    class_count,
-                    status: map_core_error(err),
-                }
-            }
-        };
-
-        if !out_diags.is_null() {
+    out_betas_slice.copy_from_slice(&output.betas);
+    if !out_diags.is_null() {
+        for (index, diag) in output.diagnostics.iter().enumerate() {
             unsafe {
-                *out_diags.add(permutation_index) = diag;
+                *out_diags.add(index) = map_perm_diag(diag);
             }
         }
     }
@@ -478,6 +514,7 @@ fn perm_fit_many_to_npy_ffi(
     labelings: *const i32,
     permutation_count: usize,
     output_path: *const std::os::raw::c_char,
+    batch_options: PermutationBatchOptions,
 ) -> Result<(), i32> {
     let handle = validate_handle(handle)?;
     let handle = unsafe { handle.as_ref() };
@@ -501,9 +538,23 @@ fn perm_fit_many_to_npy_ffi(
 
     handle
         .inner
-        .fit_many_to_npy(labelings, permutation_count, output_path)
+        .fit_many_to_npy_with_options(labelings, permutation_count, output_path, batch_options)
         .map(|_| ())
         .map_err(map_core_error)
+}
+
+fn parse_batch_options(
+    batch_opts: *const StglmPermBatchOptions,
+) -> Result<PermutationBatchOptions, i32> {
+    if batch_opts.is_null() {
+        return Ok(PermutationBatchOptions::default());
+    }
+
+    let batch_opts = unsafe { *batch_opts };
+    Ok(PermutationBatchOptions {
+        num_threads: (batch_opts.has_num_threads != 0).then_some(batch_opts.num_threads),
+        block_size: (batch_opts.has_block_size != 0).then_some(batch_opts.block_size),
+    })
 }
 
 fn checked_len2(a: usize, b: usize) -> Option<usize> {
@@ -578,5 +629,15 @@ fn map_diag(diag: &FitDiagnostics) -> StglmDiag {
         invalid_trial_count: u64::try_from(diag.invalid_trial_count).unwrap_or(u64::MAX),
         rank: u64::try_from(diag.rank).unwrap_or(u64::MAX),
         rcond_estimate: diag.rcond_estimate,
+    }
+}
+
+fn map_perm_diag(diag: &PermutationFitDiagnostics) -> StglmPermDiag {
+    StglmPermDiag {
+        invalid_trial_count: u64::try_from(diag.invalid_trial_count).unwrap_or(u64::MAX),
+        rank: u64::try_from(diag.rank).unwrap_or(u64::MAX),
+        rcond_estimate: diag.rcond_estimate,
+        class_count: u64::try_from(diag.class_count).unwrap_or(u64::MAX),
+        status: diag.status,
     }
 }

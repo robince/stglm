@@ -703,6 +703,7 @@ dependencies = [
  "criterion",
  "lapacke",
  "nalgebra",
+ "rayon",
  "thiserror",
 ]
 

@@ -24,6 +24,12 @@ pub struct FitOptions {
     pub voxel_chunk_size: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PermutationBatchOptions {
+    pub num_threads: Option<usize>,
+    pub block_size: Option<usize>,
+}
+
 impl Default for FitOptions {
     fn default() -> Self {
         Self {
@@ -47,7 +53,7 @@ pub struct FitOutput {
     pub diagnostics: FitDiagnostics,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PermutationFitDiagnostics {
     pub invalid_trial_count: usize,
     pub rank: usize,

@@ -67,6 +67,25 @@ std::size_t parse_voxel_chunk_size(double value) {
     return static_cast<std::size_t>(integral);
 }
 
+std::size_t parse_optional_positive_size_field(const mxArray* opts, const char* name, std::size_t default_value) {
+    mxArray* field = mxGetField(opts, 0, name);
+    if (field == nullptr || mxIsEmpty(field)) {
+        return default_value;
+    }
+    if (!mxIsDouble(field) || mxIsComplex(field) || mxGetNumberOfElements(field) != 1) {
+        mexErrMsgIdAndTxt("stglm_perm:opts", "opts.%s must be a real scalar double.", name);
+    }
+    const double value = mxGetScalar(field);
+    if (!mxIsFinite(value) || value <= 0.0 || value > static_cast<double>(std::numeric_limits<std::size_t>::max())) {
+        mexErrMsgIdAndTxt("stglm_perm:opts", "opts.%s must be a positive finite scalar.", name);
+    }
+    const double integral = std::floor(value);
+    if (integral != value) {
+        mexErrMsgIdAndTxt("stglm_perm:opts", "opts.%s must be an integer-valued scalar.", name);
+    }
+    return static_cast<std::size_t>(integral);
+}
+
 StglmOptions parse_options(const mxArray* opts_in) {
     require(mxIsStruct(opts_in) && mxGetNumberOfElements(opts_in) == 1, "stglm_perm:opts", "opts must be a scalar struct.");
 
@@ -94,23 +113,36 @@ std::string get_optional_string_field(const mxArray* opts, const char* name, con
 struct BatchOutputOptions {
     bool write_npy;
     std::string path;
+    StglmPermBatchOptions batch_opts;
 };
 
 BatchOutputOptions parse_batch_output_options(const mxArray* opts_in) {
     require(mxIsStruct(opts_in) && mxGetNumberOfElements(opts_in) == 1, "stglm_perm:opts", "opts must be a scalar struct.");
 
+    StglmPermBatchOptions batch_opts{};
+    mxArray* num_threads = mxGetField(opts_in, 0, "num_threads");
+    if (num_threads != nullptr && !mxIsEmpty(num_threads)) {
+        batch_opts.num_threads = parse_optional_positive_size_field(opts_in, "num_threads", 1);
+        batch_opts.has_num_threads = 1;
+    }
+    mxArray* block_size = mxGetField(opts_in, 0, "block_size");
+    if (block_size != nullptr && !mxIsEmpty(block_size)) {
+        batch_opts.block_size = parse_optional_positive_size_field(opts_in, "block_size", 1);
+        batch_opts.has_block_size = 1;
+    }
+
     const std::string output = get_optional_string_field(opts_in, "output", "memory");
     if (output == "memory") {
-        return BatchOutputOptions{false, std::string()};
+        return BatchOutputOptions{false, std::string(), batch_opts};
     }
     if (output == "npy") {
         const std::string path = get_optional_string_field(opts_in, "path", "");
         require(!path.empty(), "stglm_perm:opts", "opts.path must be provided when opts.output is 'npy'.");
-        return BatchOutputOptions{true, path};
+        return BatchOutputOptions{true, path, batch_opts};
     }
 
     mexErrMsgIdAndTxt("stglm_perm:opts", "opts.output must be 'memory' or 'npy'.");
-    return BatchOutputOptions{false, std::string()};
+    return BatchOutputOptions{false, std::string(), batch_opts};
 }
 
 void infer_c_dims(const mxArray* c_in, mwSize expected_rows, std::size_t& out_b, std::size_t& out_n) {
@@ -361,7 +393,7 @@ void do_fit_many(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     }
 
     const auto* handle = reinterpret_cast<stglm_perm_handle*>(parse_handle(prhs[1]));
-    BatchOutputOptions output_opts{false, std::string()};
+    BatchOutputOptions output_opts{false, std::string(), StglmPermBatchOptions{}};
     if (nrhs == 5) {
         output_opts = parse_batch_output_options(prhs[4]);
     }
@@ -376,13 +408,22 @@ void do_fit_many(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
         plhs[0] = mxCreateNumericArray(4, out_dims, mxDOUBLE_CLASS, mxREAL);
 
         std::vector<StglmPermDiag> diags(permutation_count);
-        const int32_t status = stglm_perm_fit_many(
-            handle,
-            labelings_row_major.data(),
-            permutation_count,
-            mxGetPr(plhs[0]),
-            diags.empty() ? nullptr : diags.data()
-        );
+        const int32_t status = (output_opts.batch_opts.has_num_threads || output_opts.batch_opts.has_block_size)
+            ? stglm_perm_fit_many_with_options(
+                handle,
+                labelings_row_major.data(),
+                permutation_count,
+                mxGetPr(plhs[0]),
+                diags.empty() ? nullptr : diags.data(),
+                &output_opts.batch_opts
+            )
+            : stglm_perm_fit_many(
+                handle,
+                labelings_row_major.data(),
+                permutation_count,
+                mxGetPr(plhs[0]),
+                diags.empty() ? nullptr : diags.data()
+            );
         if (status != STGLM_STATUS_OK) {
             mexErrMsgIdAndTxt(
                 "stglm_perm:fitMany",
@@ -398,12 +439,20 @@ void do_fit_many(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
         return;
     }
 
-    const int32_t status = stglm_perm_fit_many_to_npy(
-        handle,
-        labelings_row_major.data(),
-        permutation_count,
-        output_opts.path.c_str()
-    );
+    const int32_t status = (output_opts.batch_opts.has_num_threads || output_opts.batch_opts.has_block_size)
+        ? stglm_perm_fit_many_to_npy_with_options(
+            handle,
+            labelings_row_major.data(),
+            permutation_count,
+            output_opts.path.c_str(),
+            &output_opts.batch_opts
+        )
+        : stglm_perm_fit_many_to_npy(
+            handle,
+            labelings_row_major.data(),
+            permutation_count,
+            output_opts.path.c_str()
+        );
     if (status != STGLM_STATUS_OK) {
         mexErrMsgIdAndTxt(
             "stglm_perm:fitManyNpy",

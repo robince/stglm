@@ -1,8 +1,9 @@
 use std::ptr;
 
 use stglm_ffi::{
-    stglm_fit_class_lss, stglm_perm_fit, stglm_perm_fit_many, stglm_perm_free, stglm_perm_prepare,
-    StglmDiag, StglmDims, StglmOptions, StglmPermDiag, STGLM_STATUS_OK,
+    stglm_fit_class_lss, stglm_perm_fit, stglm_perm_fit_many, stglm_perm_fit_many_with_options,
+    stglm_perm_free, stglm_perm_prepare, StglmDiag, StglmDims, StglmOptions, StglmPermBatchOptions,
+    StglmPermDiag, STGLM_STATUS_OK,
 };
 
 #[test]
@@ -92,6 +93,35 @@ fn prepared_permutation_handle_supports_single_and_batch_fit() {
     assert_eq!(batch_status, STGLM_STATUS_OK);
     assert_eq!(batch_diag[0].status, STGLM_STATUS_OK);
     assert_eq!(batch_diag[1].status, STGLM_STATUS_OK);
+
+    let mut batch_out_parallel = [0.0; 6];
+    let mut batch_diag_parallel = [StglmPermDiag::default(); 2];
+    let batch_options = StglmPermBatchOptions {
+        num_threads: 2,
+        block_size: 1,
+        has_num_threads: 1,
+        has_block_size: 1,
+        reserved: [0; 6],
+    };
+    let parallel_status = unsafe {
+        stglm_perm_fit_many_with_options(
+            handle,
+            labelings.as_ptr(),
+            2,
+            batch_out_parallel.as_mut_ptr(),
+            batch_diag_parallel.as_mut_ptr(),
+            &batch_options,
+        )
+    };
+    assert_eq!(parallel_status, STGLM_STATUS_OK);
+    for (lhs, rhs) in batch_out_parallel.iter().zip(batch_out.iter()) {
+        if lhs.is_nan() || rhs.is_nan() {
+            assert!(lhs.is_nan() && rhs.is_nan());
+        } else {
+            assert_eq!(lhs, rhs);
+        }
+    }
+    assert_eq!(batch_diag_parallel, batch_diag);
 
     unsafe { stglm_perm_free(handle) };
 }

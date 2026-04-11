@@ -1,6 +1,7 @@
 #ifndef STGLM_H
 #define STGLM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -44,6 +45,14 @@ typedef struct {
     int32_t status;
 } StglmPermDiag;
 
+typedef struct {
+    size_t num_threads;
+    size_t block_size;
+    uint8_t has_num_threads;
+    uint8_t has_block_size;
+    uint8_t reserved[6];
+} StglmPermBatchOptions;
+
 typedef struct stglm_perm_handle stglm_perm_handle;
 
 int32_t stglm_fit_class_lss(
@@ -81,11 +90,28 @@ int32_t stglm_perm_fit_many(
     StglmPermDiag* out_diags
 );
 
+int32_t stglm_perm_fit_many_with_options(
+    const stglm_perm_handle* handle,
+    const int32_t* labelings,
+    size_t permutation_count,
+    double* out_betas,
+    StglmPermDiag* out_diags,
+    const StglmPermBatchOptions* batch_opts
+);
+
 int32_t stglm_perm_fit_many_to_npy(
     const stglm_perm_handle* handle,
     const int32_t* labelings,
     size_t permutation_count,
     const char* output_path
+);
+
+int32_t stglm_perm_fit_many_to_npy_with_options(
+    const stglm_perm_handle* handle,
+    const int32_t* labelings,
+    size_t permutation_count,
+    const char* output_path,
+    const StglmPermBatchOptions* batch_opts
 );
 
 void stglm_perm_free(stglm_perm_handle* handle);

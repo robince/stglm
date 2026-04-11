@@ -1,19 +1,30 @@
+use std::ffi::c_int;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use rayon::prelude::*;
+use rayon::ThreadPoolBuilder;
 
 use crate::error::StglmError;
-use crate::fit::fit_problem;
-use crate::input::{
-    derive_class_count, derive_problem_dims, validate_fixed_problem_inputs, FixedProblemDims,
-};
+use crate::fit::fit_problem_into;
+use crate::input::{derive_class_count, validate_fixed_problem_inputs, FixedProblemDims};
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
 use crate::npy::NpyWriter;
 use crate::types::{
-    FitOptions, FitOutput, PermutationBatchOutput, PermutationFitDiagnostics, PermutationNpyOutput,
-    ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
+    FitOptions, PermutationBatchOptions, PermutationBatchOutput, PermutationFitDiagnostics,
+    PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
     STGLM_STATUS_INVALID_LABEL, STGLM_STATUS_INVALID_OPTION, STGLM_STATUS_NONFINITE_INPUT,
     STGLM_STATUS_OK, STGLM_STATUS_SHAPE_MISMATCH,
 };
 use crate::workspace::PreparedProblemData;
+
+static OPENBLAS_THREAD_GUARD: Mutex<()> = Mutex::new(());
+
+unsafe extern "C" {
+    // stglm-core/build.rs always links against OpenBLAS today.
+    fn openblas_get_num_threads() -> c_int;
+    fn openblas_set_num_threads(num_threads: c_int);
+}
 
 #[derive(Debug)]
 pub struct PreparedPermutationProblem {
@@ -21,6 +32,54 @@ pub struct PreparedPermutationProblem {
     y: ColMajorMatrix,
     fixed_dims: FixedProblemDims,
     opts: FitOptions,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ResolvedBatchOptions {
+    num_threads: usize,
+    block_size: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PermutationRange {
+    start: usize,
+    end: usize,
+}
+
+struct OpenBlasGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+    previous: c_int,
+}
+
+impl OpenBlasGuard {
+    fn acquire(num_threads: usize) -> Result<Option<Self>, StglmError> {
+        if num_threads <= 1 {
+            return Ok(None);
+        }
+
+        let lock = OPENBLAS_THREAD_GUARD
+            .lock()
+            .map_err(|_| StglmError::InvalidOption {
+                name: "num_threads",
+                reason: "OpenBLAS thread guard is poisoned".to_string(),
+            })?;
+        let previous = unsafe { openblas_get_num_threads() };
+        unsafe {
+            openblas_set_num_threads(1);
+        }
+        Ok(Some(Self {
+            _lock: lock,
+            previous,
+        }))
+    }
+}
+
+impl Drop for OpenBlasGuard {
+    fn drop(&mut self) {
+        unsafe {
+            openblas_set_num_threads(self.previous);
+        }
+    }
 }
 
 impl PreparedPermutationProblem {
@@ -39,9 +98,16 @@ impl PreparedPermutationProblem {
         })
     }
 
-    pub fn fit(&self, labels: &[i32]) -> Result<FitOutput, StglmError> {
-        let dims = derive_problem_dims(self.fixed_dims, labels)?;
-        fit_problem(&self.problem, labels, &self.y, dims, self.opts)
+    pub fn fit(&self, labels: &[i32]) -> Result<crate::types::FitOutput, StglmError> {
+        let dims = crate::input::derive_problem_dims(self.fixed_dims, labels)?;
+        let mut betas = vec![f64::NAN; self.single_beta_len()?];
+        let diagnostics =
+            fit_problem_into(&self.problem, labels, &self.y, dims, self.opts, &mut betas)?;
+        Ok(crate::types::FitOutput {
+            betas,
+            dims,
+            diagnostics,
+        })
     }
 
     pub fn fit_many(
@@ -49,18 +115,62 @@ impl PreparedPermutationProblem {
         labelings: &[i32],
         permutation_count: usize,
     ) -> Result<PermutationBatchOutput, StglmError> {
-        let single_len = self.single_beta_len()?;
-        let mut sink = BatchSink::Memory(MemoryBatchSink::new(permutation_count, single_len)?);
-        self.fit_many_into(labelings, permutation_count, &mut sink)?;
-        match sink {
-            BatchSink::Memory(sink) => Ok(sink.finish(
-                permutation_count,
-                self.fixed_dims.n,
-                self.fixed_dims.b,
-                self.fixed_dims.v,
-            )),
-            BatchSink::Npy(_) => unreachable!(),
-        }
+        self.fit_many_with_options(
+            labelings,
+            permutation_count,
+            PermutationBatchOptions::default(),
+        )
+    }
+
+    pub fn fit_many_with_options(
+        &self,
+        labelings: &[i32],
+        permutation_count: usize,
+        options: PermutationBatchOptions,
+    ) -> Result<PermutationBatchOutput, StglmError> {
+        let batch = self.prepare_batch(labelings, permutation_count, options)?;
+        let total_len = batch
+            .single_len
+            .checked_mul(permutation_count)
+            .ok_or_else(|| StglmError::ShapeMismatch {
+                name: "betas",
+                expected: "non-overflowing permutation_count * n * b * v".to_string(),
+                actual: format!("{permutation_count} * {} overflows", batch.single_len),
+            })?;
+        let mut betas = vec![f64::NAN; total_len];
+        let mut diagnostics = vec![PermutationFitDiagnostics::default(); permutation_count];
+        let chunk_len = batch
+            .single_len
+            .checked_mul(batch.options.block_size)
+            .ok_or_else(|| StglmError::ShapeMismatch {
+                name: "betas",
+                expected: "non-overflowing single_len * block_size".to_string(),
+                actual: format!(
+                    "{} * {} overflows",
+                    batch.single_len, batch.options.block_size
+                ),
+            })?;
+
+        self.run_with_options(batch.options, || {
+            betas
+                .par_chunks_mut(chunk_len.max(1))
+                .zip(diagnostics.par_chunks_mut(batch.options.block_size.max(1)))
+                .enumerate()
+                .for_each(|(chunk_index, (beta_chunk, diag_chunk))| {
+                    let start = chunk_index * batch.options.block_size;
+                    self.fit_memory_range(&batch, start, beta_chunk, diag_chunk);
+                });
+            Ok(())
+        })?;
+
+        Ok(PermutationBatchOutput {
+            betas,
+            diagnostics,
+            permutation_count,
+            trial_count: self.fixed_dims.n,
+            basis_count: self.fixed_dims.b,
+            voxel_count: self.fixed_dims.v,
+        })
     }
 
     pub fn fit_many_to_npy<P: AsRef<Path>>(
@@ -69,38 +179,64 @@ impl PreparedPermutationProblem {
         permutation_count: usize,
         path: P,
     ) -> Result<PermutationNpyOutput, StglmError> {
-        let single_len = self.single_beta_len()?;
-        let mut sink = BatchSink::Npy(NpyBatchSink::new(
+        self.fit_many_to_npy_with_options(
+            labelings,
+            permutation_count,
+            path,
+            PermutationBatchOptions::default(),
+        )
+    }
+
+    pub fn fit_many_to_npy_with_options<P: AsRef<Path>>(
+        &self,
+        labelings: &[i32],
+        permutation_count: usize,
+        path: P,
+        options: PermutationBatchOptions,
+    ) -> Result<PermutationNpyOutput, StglmError> {
+        let batch = self.prepare_batch(labelings, permutation_count, options)?;
+        let sink = NpyBatchSink::new(
             path.as_ref(),
             permutation_count,
             self.fixed_dims.v,
             self.fixed_dims.b,
             self.fixed_dims.n,
-            single_len,
-        )?);
-        if let Err(err) = self.fit_many_into(labelings, permutation_count, &mut sink) {
-            if let BatchSink::Npy(npy_sink) = sink {
-                npy_sink.cleanup();
+        )?;
+
+        let result = self.run_with_options(batch.options, || {
+            let ranges = build_ranges(permutation_count, batch.options.block_size);
+            if batch.options.num_threads == 1 {
+                for range in ranges {
+                    sink.write_range(self, &batch, range)?;
+                }
+                return Ok(());
             }
-            return Err(err);
-        }
-        match sink {
-            BatchSink::Npy(mut sink) => sink.finish(
+
+            ranges
+                .into_par_iter()
+                .try_for_each(|range| sink.write_range(self, &batch, range))
+        });
+
+        match result {
+            Ok(()) => sink.finish(
                 permutation_count,
                 self.fixed_dims.n,
                 self.fixed_dims.b,
                 self.fixed_dims.v,
             ),
-            BatchSink::Memory(_) => unreachable!(),
+            Err(err) => {
+                sink.cleanup_temporary();
+                Err(err)
+            }
         }
     }
 
-    fn fit_many_into(
+    fn prepare_batch<'a>(
         &self,
-        labelings: &[i32],
+        labelings: &'a [i32],
         permutation_count: usize,
-        sink: &mut BatchSink,
-    ) -> Result<(), StglmError> {
+        options: PermutationBatchOptions,
+    ) -> Result<PreparedBatch<'a>, StglmError> {
         let expected_len = self
             .fixed_dims
             .n
@@ -119,51 +255,93 @@ impl PreparedPermutationProblem {
         }
 
         let single_len = self.single_beta_len()?;
-        for permutation_index in 0..permutation_count {
-            let labels_start = permutation_index * self.fixed_dims.n;
-            let labels_end = labels_start + self.fixed_dims.n;
-            let labels = &labelings[labels_start..labels_end];
-            let class_count = derive_class_count(labels)?;
-            let dims = ProblemDims {
-                t: self.fixed_dims.t,
-                p: self.fixed_dims.p,
-                n: self.fixed_dims.n,
-                b: self.fixed_dims.b,
-                k: class_count,
-                v: self.fixed_dims.v,
-            };
-            let beta_start = permutation_index * single_len;
+        let resolved = resolve_batch_options(options, permutation_count, single_len)?;
+        let class_counts = collect_class_counts(labelings, permutation_count, self.fixed_dims.n)?;
+        Ok(PreparedBatch {
+            labelings,
+            class_counts,
+            permutation_count,
+            trial_count: self.fixed_dims.n,
+            single_len,
+            options: resolved,
+        })
+    }
 
-            match fit_problem(&self.problem, labels, &self.y, dims, self.opts) {
-                Ok(output) => sink.write_success(
-                    permutation_index,
-                    beta_start,
-                    &output.betas,
-                    PermutationFitDiagnostics {
-                        invalid_trial_count: output.diagnostics.invalid_trial_count,
-                        rank: output.diagnostics.rank,
-                        rcond_estimate: output.diagnostics.rcond_estimate,
-                        class_count,
-                        status: STGLM_STATUS_OK,
-                        error: None,
-                    },
-                )?,
-                Err(err) => sink.write_failure(
-                    permutation_index,
-                    beta_start,
-                    PermutationFitDiagnostics {
-                        invalid_trial_count: 0,
-                        rank: 0,
-                        rcond_estimate: f64::NAN,
-                        class_count,
-                        status: status_code_for_error(&err),
-                        error: Some(err.to_string()),
-                    },
-                )?,
-            }
+    fn run_with_options<F>(&self, options: ResolvedBatchOptions, work: F) -> Result<(), StglmError>
+    where
+        F: FnOnce() -> Result<(), StglmError> + Send,
+    {
+        let _blas_guard = OpenBlasGuard::acquire(options.num_threads)?;
+        if options.num_threads == 1 {
+            return work();
         }
 
-        Ok(())
+        let pool = ThreadPoolBuilder::new()
+            .num_threads(options.num_threads)
+            .build()
+            .map_err(|err| StglmError::InvalidOption {
+                name: "num_threads",
+                reason: format!("failed to build thread pool: {err}"),
+            })?;
+        pool.install(work)
+    }
+
+    fn fit_memory_range(
+        &self,
+        batch: &PreparedBatch<'_>,
+        start: usize,
+        beta_chunk: &mut [f64],
+        diag_chunk: &mut [PermutationFitDiagnostics],
+    ) {
+        for (local_index, diag_slot) in diag_chunk.iter_mut().enumerate() {
+            let permutation_index = start + local_index;
+            if permutation_index >= batch.permutation_count {
+                break;
+            }
+            let beta_start = local_index * batch.single_len;
+            let beta_end = beta_start + batch.single_len;
+            let beta_out = &mut beta_chunk[beta_start..beta_end];
+            *diag_slot = self.fit_one(
+                batch.labels(permutation_index),
+                batch.class_counts[permutation_index],
+                beta_out,
+            );
+        }
+    }
+
+    fn fit_one(
+        &self,
+        labels: &[i32],
+        class_count: usize,
+        out_betas: &mut [f64],
+    ) -> PermutationFitDiagnostics {
+        let dims = ProblemDims {
+            t: self.fixed_dims.t,
+            p: self.fixed_dims.p,
+            n: self.fixed_dims.n,
+            b: self.fixed_dims.b,
+            k: class_count,
+            v: self.fixed_dims.v,
+        };
+
+        match fit_problem_into(&self.problem, labels, &self.y, dims, self.opts, out_betas) {
+            Ok(diagnostics) => PermutationFitDiagnostics {
+                invalid_trial_count: diagnostics.invalid_trial_count,
+                rank: diagnostics.rank,
+                rcond_estimate: diagnostics.rcond_estimate,
+                class_count,
+                status: STGLM_STATUS_OK,
+                error: None,
+            },
+            Err(err) => PermutationFitDiagnostics {
+                invalid_trial_count: 0,
+                rank: 0,
+                rcond_estimate: f64::NAN,
+                class_count,
+                status: status_code_for_error(&err),
+                error: Some(err.to_string()),
+            },
+        }
     }
 
     fn single_beta_len(&self) -> Result<usize, StglmError> {
@@ -194,101 +372,35 @@ impl PreparedPermutationProblem {
     }
 }
 
-enum BatchSink {
-    Memory(MemoryBatchSink),
-    Npy(NpyBatchSink),
+struct PreparedBatch<'a> {
+    labelings: &'a [i32],
+    class_counts: Vec<usize>,
+    permutation_count: usize,
+    trial_count: usize,
+    single_len: usize,
+    options: ResolvedBatchOptions,
 }
 
-impl BatchSink {
-    fn write_success(
-        &mut self,
-        permutation_index: usize,
-        beta_start: usize,
-        betas: &[f64],
-        diag: PermutationFitDiagnostics,
-    ) -> Result<(), StglmError> {
-        match self {
-            Self::Memory(sink) => {
-                sink.write_success(beta_start, betas, diag);
-                Ok(())
-            }
-            Self::Npy(sink) => sink.write_success(permutation_index, beta_start, betas, diag),
-        }
-    }
-
-    fn write_failure(
-        &mut self,
-        permutation_index: usize,
-        beta_start: usize,
-        diag: PermutationFitDiagnostics,
-    ) -> Result<(), StglmError> {
-        match self {
-            Self::Memory(sink) => {
-                sink.write_failure(diag);
-                Ok(())
-            }
-            Self::Npy(sink) => sink.write_failure(permutation_index, beta_start, diag),
-        }
-    }
-}
-
-struct MemoryBatchSink {
-    betas: Vec<f64>,
-    diagnostics: Vec<PermutationFitDiagnostics>,
-}
-
-impl MemoryBatchSink {
-    fn new(permutation_count: usize, single_len: usize) -> Result<Self, StglmError> {
-        let total_len =
-            single_len
-                .checked_mul(permutation_count)
-                .ok_or_else(|| StglmError::ShapeMismatch {
-                    name: "betas",
-                    expected: "non-overflowing permutation_count * n * b * v".to_string(),
-                    actual: format!("{permutation_count} * {single_len} overflows"),
-                })?;
-        Ok(Self {
-            betas: vec![f64::NAN; total_len],
-            diagnostics: Vec::with_capacity(permutation_count),
-        })
-    }
-
-    fn write_success(&mut self, beta_start: usize, betas: &[f64], diag: PermutationFitDiagnostics) {
-        let beta_end = beta_start + betas.len();
-        self.betas[beta_start..beta_end].copy_from_slice(betas);
-        self.diagnostics.push(diag);
-    }
-
-    fn write_failure(&mut self, diag: PermutationFitDiagnostics) {
-        self.diagnostics.push(diag);
-    }
-
-    fn finish(
-        self,
-        permutation_count: usize,
-        trial_count: usize,
-        basis_count: usize,
-        voxel_count: usize,
-    ) -> PermutationBatchOutput {
-        PermutationBatchOutput {
-            betas: self.betas,
-            diagnostics: self.diagnostics,
-            permutation_count,
-            trial_count,
-            basis_count,
-            voxel_count,
-        }
+impl PreparedBatch<'_> {
+    fn labels(&self, permutation_index: usize) -> &[i32] {
+        let start = permutation_index * self.trial_count;
+        &self.labelings[start..start + self.trial_count]
     }
 }
 
 struct NpyBatchSink {
     path: PathBuf,
     diagnostics_path: PathBuf,
-    beta_writer: NpyWriter,
-    diagnostics_writer: NpyWriter,
-    nan_slab: Option<Vec<f64>>,
-    single_len: usize,
+    temp_path: PathBuf,
+    temp_diagnostics_path: PathBuf,
+    beta_payload_offset: u64,
+    diagnostics_payload_offset: u64,
 }
+
+const _: fn() = || {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<NpyBatchSink>();
+};
 
 impl NpyBatchSink {
     fn new(
@@ -297,61 +409,93 @@ impl NpyBatchSink {
         voxel_count: usize,
         basis_count: usize,
         trial_count: usize,
-        single_len: usize,
     ) -> Result<Self, StglmError> {
         let diagnostics_path = diagnostics_path_for(path);
+        let temp_path = temporary_output_path(path);
+        let temp_diagnostics_path = temporary_output_path(&diagnostics_path);
+
         let beta_writer = NpyWriter::create_f64(
-            path,
+            &temp_path,
             &[permutation_count, voxel_count, basis_count, trial_count],
         )?;
-        let diagnostics_writer = NpyWriter::create_f64(&diagnostics_path, &[permutation_count, 5])?;
+        let beta_payload_offset = beta_writer.payload_offset();
+        drop(beta_writer);
+
+        let diagnostics_writer =
+            match NpyWriter::create_f64(&temp_diagnostics_path, &[permutation_count, 5]) {
+                Ok(writer) => writer,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&temp_path);
+                    return Err(err);
+                }
+            };
+        let diagnostics_payload_offset = diagnostics_writer.payload_offset();
+        drop(diagnostics_writer);
+
         Ok(Self {
             path: path.to_path_buf(),
             diagnostics_path,
-            beta_writer,
-            diagnostics_writer,
-            nan_slab: None,
-            single_len,
+            temp_path,
+            temp_diagnostics_path,
+            beta_payload_offset,
+            diagnostics_payload_offset,
         })
     }
 
-    fn write_success(
-        &mut self,
-        permutation_index: usize,
-        beta_start: usize,
-        betas: &[f64],
-        diag: PermutationFitDiagnostics,
+    fn write_range(
+        &self,
+        prepared: &PreparedPermutationProblem,
+        batch: &PreparedBatch<'_>,
+        range: PermutationRange,
     ) -> Result<(), StglmError> {
-        self.beta_writer.write_f64_values(beta_start, betas)?;
-        self.write_diag_row(permutation_index, &diag)
-    }
+        // Each worker opens independent file descriptors and only writes its
+        // assigned contiguous range, so no two workers share a file offset or
+        // target byte range.
+        let mut beta_writer = NpyWriter::reopen(&self.temp_path, self.beta_payload_offset)?;
+        let mut diagnostics_writer =
+            NpyWriter::reopen(&self.temp_diagnostics_path, self.diagnostics_payload_offset)?;
+        let mut betas = vec![f64::NAN; batch.single_len];
+        let mut nan_slab: Option<Vec<f64>> = None;
 
-    fn write_failure(
-        &mut self,
-        permutation_index: usize,
-        beta_start: usize,
-        diag: PermutationFitDiagnostics,
-    ) -> Result<(), StglmError> {
-        let Self {
-            beta_writer,
-            nan_slab,
-            single_len,
-            ..
-        } = self;
-        let nan_slab = nan_slab.get_or_insert_with(|| vec![f64::NAN; *single_len]);
-        beta_writer.write_f64_values(beta_start, nan_slab)?;
-        self.write_diag_row(permutation_index, &diag)
+        for permutation_index in range.start..range.end {
+            let labels = batch.labels(permutation_index);
+            let beta_offset = permutation_index
+                .checked_mul(batch.single_len)
+                .ok_or_else(|| StglmError::ShapeMismatch {
+                    name: "npy write",
+                    expected: "non-overflowing permutation_index * single_len".to_string(),
+                    actual: format!("{permutation_index} * {} overflows", batch.single_len),
+                })?;
+            let diag = prepared.fit_one(labels, batch.class_counts[permutation_index], &mut betas);
+            if diag.status == STGLM_STATUS_OK {
+                beta_writer.write_f64_values(beta_offset, &betas)?;
+                write_diag_row(&mut diagnostics_writer, permutation_index, &diag)?;
+            } else {
+                let nan_slab = nan_slab.get_or_insert_with(|| vec![f64::NAN; batch.single_len]);
+                beta_writer.write_f64_values(beta_offset, &nan_slab)?;
+                write_diag_row(&mut diagnostics_writer, permutation_index, &diag)?;
+            }
+        }
+
+        beta_writer.flush()?;
+        diagnostics_writer.flush()?;
+        Ok(())
     }
 
     fn finish(
-        &mut self,
+        &self,
         permutation_count: usize,
         trial_count: usize,
         basis_count: usize,
         voxel_count: usize,
     ) -> Result<PermutationNpyOutput, StglmError> {
-        self.beta_writer.flush()?;
-        self.diagnostics_writer.flush()?;
+        replace_file(&self.temp_path, &self.path)?;
+        if let Err(err) = replace_file(&self.temp_diagnostics_path, &self.diagnostics_path) {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(&self.diagnostics_path);
+            return Err(err);
+        }
+
         Ok(PermutationNpyOutput {
             path: self.path.clone(),
             diagnostics_path: self.diagnostics_path.clone(),
@@ -364,35 +508,140 @@ impl NpyBatchSink {
         })
     }
 
-    fn cleanup(self) {
-        let Self {
-            path,
-            diagnostics_path,
-            beta_writer,
-            diagnostics_writer,
-            ..
-        } = self;
-        drop(beta_writer);
-        drop(diagnostics_writer);
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_file(diagnostics_path);
+    fn cleanup_temporary(&self) {
+        let _ = std::fs::remove_file(&self.temp_path);
+        let _ = std::fs::remove_file(&self.temp_diagnostics_path);
+    }
+}
+
+fn collect_class_counts(
+    labelings: &[i32],
+    permutation_count: usize,
+    trial_count: usize,
+) -> Result<Vec<usize>, StglmError> {
+    let mut class_counts = Vec::with_capacity(permutation_count);
+    for permutation_index in 0..permutation_count {
+        let start = permutation_index * trial_count;
+        let end = start + trial_count;
+        class_counts.push(derive_class_count(&labelings[start..end])?);
+    }
+    Ok(class_counts)
+}
+
+fn resolve_batch_options(
+    options: PermutationBatchOptions,
+    permutation_count: usize,
+    single_len: usize,
+) -> Result<ResolvedBatchOptions, StglmError> {
+    let max_threads = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1);
+    let num_threads = match options.num_threads {
+        Some(0) => {
+            return Err(StglmError::InvalidOption {
+                name: "num_threads",
+                reason: "expected value > 0, got 0".to_string(),
+            })
+        }
+        Some(value) => value,
+        None => max_threads,
+    }
+    .min(permutation_count.max(1));
+
+    let block_size = match options.block_size {
+        Some(0) => {
+            return Err(StglmError::InvalidOption {
+                name: "block_size",
+                reason: "expected value > 0, got 0".to_string(),
+            })
+        }
+        Some(value) => value.min(permutation_count.max(1)),
+        None => auto_block_size(permutation_count, num_threads, single_len),
+    };
+
+    Ok(ResolvedBatchOptions {
+        num_threads,
+        block_size,
+    })
+}
+
+fn auto_block_size(permutation_count: usize, num_threads: usize, single_len: usize) -> usize {
+    if permutation_count == 0 {
+        return 1;
     }
 
-    fn write_diag_row(
-        &mut self,
-        permutation_index: usize,
-        diag: &PermutationFitDiagnostics,
-    ) -> Result<(), StglmError> {
-        let row = [
-            diag.status as f64,
-            diag.invalid_trial_count as f64,
-            diag.rank as f64,
-            diag.rcond_estimate,
-            diag.class_count as f64,
-        ];
-        self.diagnostics_writer
-            .write_f64_values(permutation_index * row.len(), &row)
+    let target_blocks = (4 * num_threads).max(1);
+    let base_block_size =
+        permutation_count / target_blocks + usize::from(permutation_count % target_blocks != 0);
+    let beta_bytes_per_perm = 8usize.saturating_mul(single_len);
+    // These v1 constants match the batch-plan heuristic: keep blocks larger
+    // when each permutation writes little data, and smaller when each
+    // permutation writes medium or large slabs.
+    let tuned_block_size = if beta_bytes_per_perm <= 256 * 1024 {
+        base_block_size.max(64)
+    } else if beta_bytes_per_perm <= 4 * 1024 * 1024 {
+        base_block_size.max(16)
+    } else {
+        base_block_size.max(4)
+    };
+    tuned_block_size.clamp(1, permutation_count.min(64))
+}
+
+fn build_ranges(permutation_count: usize, block_size: usize) -> Vec<PermutationRange> {
+    if permutation_count == 0 {
+        return Vec::new();
     }
+
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < permutation_count {
+        let end = (start + block_size).min(permutation_count);
+        ranges.push(PermutationRange { start, end });
+        start = end;
+    }
+    ranges
+}
+
+fn write_diag_row(
+    writer: &mut NpyWriter,
+    permutation_index: usize,
+    diag: &PermutationFitDiagnostics,
+) -> Result<(), StglmError> {
+    let row = [
+        diag.status as f64,
+        diag.invalid_trial_count as f64,
+        diag.rank as f64,
+        diag.rcond_estimate,
+        diag.class_count as f64,
+    ];
+    writer.write_f64_values(permutation_index * row.len(), &row)
+}
+
+fn temporary_output_path(path: &Path) -> PathBuf {
+    let file_name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "permutation_output.npy".to_string());
+    match path.parent() {
+        Some(parent) => parent.join(format!("{file_name}.tmp")),
+        None => PathBuf::from(format!("{file_name}.tmp")),
+    }
+}
+
+fn replace_file(source: &Path, target: &Path) -> Result<(), StglmError> {
+    if std::fs::rename(source, target).is_ok() {
+        return Ok(());
+    }
+    if target.exists() {
+        std::fs::remove_file(target).map_err(|err| StglmError::Io {
+            path: target.display().to_string(),
+            reason: err.to_string(),
+        })?;
+    }
+    std::fs::rename(source, target).map_err(|err| StglmError::Io {
+        path: target.display().to_string(),
+        reason: err.to_string(),
+    })
 }
 
 fn diagnostics_path_for(path: &Path) -> PathBuf {

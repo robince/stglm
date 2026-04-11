@@ -1,11 +1,11 @@
 pub use crate::input::FitInputRef;
 
-use crate::apply::apply_workspace;
+use crate::apply::apply_workspace_into;
 use crate::error::StglmError;
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
-use crate::scalar::fit_scalar;
+use crate::scalar::{fit_scalar, fit_scalar_into};
 use crate::setup::build_workspace_for_problem;
-use crate::types::{FitOptions, FitOutput, ProblemDims};
+use crate::types::{FitDiagnostics, FitOptions, FitOutput, ProblemDims};
 use crate::workspace::{ProblemData, WorkspaceProblem};
 
 pub fn fit_class_lss(
@@ -37,8 +37,28 @@ pub(crate) fn fit_problem<P: WorkspaceProblem>(
     if dims.b == 1 {
         return fit_scalar(problem, labels, y, dims, opts);
     }
+    let mut betas = vec![f64::NAN; dims.n * dims.b * dims.v];
+    let diagnostics = fit_problem_into(problem, labels, y, dims, opts, &mut betas)?;
+    Ok(FitOutput {
+        betas,
+        dims,
+        diagnostics,
+    })
+}
+
+pub(crate) fn fit_problem_into<P: WorkspaceProblem>(
+    problem: &P,
+    labels: &[i32],
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    opts: FitOptions,
+    out_betas: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
+    if dims.b == 1 {
+        return fit_scalar_into(problem, labels, y, dims, opts, out_betas);
+    }
     let workspace = build_workspace_for_problem(problem, labels, dims, opts)?;
-    apply_workspace(&workspace, y, dims, opts.voxel_chunk_size)
+    apply_workspace_into(&workspace, y, dims, opts.voxel_chunk_size, out_betas)
 }
 
 #[cfg(test)]

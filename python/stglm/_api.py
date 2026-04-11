@@ -123,17 +123,29 @@ class PreparedPermutationFit:
         *,
         output: str = "memory",
         path: Any | None = None,
+        num_threads: Any = None,
+        block_size: Any = None,
     ) -> PermutationBatchResult | PermutationNpyResult:
         labelings_array = _normalize_labelings(labelings)
         if labelings_array.shape[1] != self._trial_count:
             raise StglmInputError(
                 f"labelings.shape[1] must match the prepared trial count {self._trial_count}, got {labelings_array.shape[1]}"
             )
+        num_threads_value = _normalize_optional_positive_int(
+            "num_threads", num_threads
+        )
+        block_size_value = _normalize_optional_positive_int(
+            "block_size", block_size
+        )
 
         if output == "memory":
             if path is not None:
                 raise StglmInputError("path is only valid when output='npy'")
-            betas_flat, diagnostics_fields, shape_fields = self._native.fit_many(labelings_array)
+            betas_flat, diagnostics_fields, shape_fields = self._native.fit_many(
+                labelings_array,
+                num_threads=num_threads_value,
+                block_size=block_size_value,
+            )
             permutation_count, voxel_count, basis_count, trial_count = shape_fields
             betas = np.reshape(
                 np.asarray(betas_flat, dtype=np.float64),
@@ -158,7 +170,12 @@ class PreparedPermutationFit:
                 dtype,
                 fortran_order,
                 shape_fields,
-            ) = self._native.fit_many_npy(labelings_array, normalized_path)
+            ) = self._native.fit_many_npy(
+                labelings_array,
+                normalized_path,
+                num_threads=num_threads_value,
+                block_size=block_size_value,
+            )
             permutation_count, voxel_count, basis_count, trial_count = shape_fields
             return PermutationNpyResult(
                 path=output_path,
@@ -282,6 +299,22 @@ def _normalize_bool(value: Any, *, name: str) -> bool:
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     raise StglmInputError(f"{name} must be a bool")
+
+
+def _normalize_optional_positive_int(name: str, value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise StglmInputError(f"{name} must be an integer or None")
+    try:
+        integer = int(value)
+    except (TypeError, ValueError):
+        raise StglmInputError(f"{name} must be an integer or None") from None
+    if integer != value:
+        raise StglmInputError(f"{name} must be an integer-valued scalar")
+    if integer <= 0:
+        raise StglmInputError(f"{name} must be a positive integer")
+    return integer
 
 
 def _normalize_rank_tol(value: Any) -> float:
