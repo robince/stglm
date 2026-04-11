@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/stglm-core", "crates/stglm-ffi"]
+members = ["crates/stglm-core", "crates/stglm-ffi", "crates/stglm-py"]
 resolver = "2"
 
 [workspace.package]

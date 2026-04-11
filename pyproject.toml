@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "stglm"
+version = "0.1.0"
+description = "NumPy-friendly Python wrapper for the stglm Rust core"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=2.0"]
+
+[tool.maturin]
+manifest-path = "crates/stglm-py/Cargo.toml"
+python-source = "python"
+module-name = "stglm._native"
