@@ -11,7 +11,7 @@ pub(crate) fn apply_workspace(
 ) -> Result<FitOutput, StglmError> {
     debug_assert_eq!(dims, workspace.problem().dims());
 
-    let mut betas = vec![0.0; dims.n * dims.b * dims.v];
+    let mut betas = vec![f64::NAN; dims.n * dims.b * dims.v];
     for (chunk_index, y_chunk) in y.column_chunks(voxel_chunk_size).into_iter().enumerate() {
         let u_proj = workspace.u_flat().gemm(&y_chunk)?;
         let p_flat = workspace.v_flat().transpose_gemm(&y_chunk)?;
@@ -21,6 +21,9 @@ pub(crate) fn apply_workspace(
         let p_flat_data = p_flat.as_slice();
 
         for trial in 0..dims.n {
+            if !workspace.valid()[trial] {
+                continue;
+            }
             let class_row_offset = workspace.class(trial) * dims.b;
             let trial_row_offset = trial * dims.b;
             let r_block = workspace.r_block_slice(trial);

@@ -18,9 +18,25 @@ fn scalar_fast_path_matches_direct_ols() {
 }
 
 #[test]
+fn scalar_chunked_apply_matches_unchunked_apply() {
+    let mut fixture = small_scalar_fixture();
+    fixture.opts.voxel_chunk_size = 1;
+    let chunked =
+        fit_class_lss(&fixture.x, &fixture.c, &fixture.labels, &fixture.y, fixture.dims, fixture.opts)
+            .unwrap();
+
+    fixture.opts.voxel_chunk_size = 64;
+    let full =
+        fit_class_lss(&fixture.x, &fixture.c, &fixture.labels, &fixture.y, fixture.dims, fixture.opts)
+            .unwrap();
+
+    assert_eq!(chunked.betas, full.betas);
+}
+
+#[test]
 fn one_class_case_matches_block_dispatch() {
     let mut fixture = small_scalar_fixture();
-    fixture.labels = vec![0, 0, 0];
+    fixture.labels = vec![0, 0, 0, 0];
     fixture.dims.k = 1;
 
     let fit =

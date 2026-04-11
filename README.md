@@ -34,6 +34,14 @@ data = load('my_dataset.mat');  % expects X, C, labels, Y, optional opts/referen
 result = stglm_smoke_real_data(data);
 ```
 
+Generate a deterministic simulated dataset and run the Matlab smoke path:
+
+```matlab
+addpath('matlab');
+data = stglm_simulated_data(struct('trial_count', 4, 'basis_count', 2, 'voxel_count', 3));
+result = stglm_smoke_real_data(data);
+```
+
 Matlab layout:
 
 - pass `C` as `T x B x N` for multi-basis inputs

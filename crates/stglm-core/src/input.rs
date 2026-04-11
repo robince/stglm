@@ -82,6 +82,25 @@ impl<'a> FitInputRef<'a> {
             return Err(StglmError::NonFinite { name: "inputs" });
         }
 
+        let min_columns = dims.p.checked_add(dims.k.checked_mul(dims.b).ok_or_else(|| {
+            StglmError::ShapeMismatch {
+                name: "dims",
+                expected: "non-overflowing K*B".to_string(),
+                actual: format!("K={} * B={} overflows", dims.k, dims.b),
+            }
+        })?).ok_or_else(|| StglmError::ShapeMismatch {
+            name: "dims",
+            expected: "non-overflowing p + K*B".to_string(),
+            actual: format!("p={} + K*B={} overflows", dims.p, dims.k * dims.b),
+        })?;
+        if dims.t < min_columns {
+            return Err(StglmError::ShapeMismatch {
+                name: "dims",
+                expected: format!("T >= p + K*B = {min_columns}"),
+                actual: format!("T = {}", dims.t),
+            });
+        }
+
         for (index, &label) in labels.iter().enumerate() {
             if label < 0 || label as usize >= dims.k {
                 return Err(StglmError::InvalidLabel {

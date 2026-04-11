@@ -180,9 +180,16 @@ fn build_trial_corrections(
         let c_trial = trial_basis_matrix(input.c(), trial);
         let v_trial = v_flat.column_block(trial * dims.b, dims.b);
         let uc = u_class.gemm(&c_trial)?;
+        // The spec defines G_i = C_i^T V_i, but V_i = Q C_i where Q is the
+        // symmetric idempotent projector, so V_i^T V_i = C_i^T Q^T Q C_i
+        // = C_i^T Q C_i = G_i. Computing V_i^T V_i avoids forming C_i
+        // separately.
         let gram = v_trial.transpose_gemm(&v_trial)?;
 
         if let Some(gram_inv) = invert_square(&gram, input.opts().rank_tol)? {
+            // The spec defines R_i = G_i^{-1}(I - M_i) and applies R_i^T P_i.
+            // We store (I - M_i) G_i^{-1} instead and apply R * P directly,
+            // which yields the same result: ((I-M) G^{-1}) P = R_spec^T P.
             let r_block = identity_minus(&uc).gemm(&gram_inv)?;
             let block_len = dims.b * dims.b;
             let offset = trial * block_len;

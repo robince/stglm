@@ -27,7 +27,7 @@ pub fn fit_class_lss(
 mod tests {
     use super::fit_class_lss;
     use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
-    use crate::scalar::{reset_scalar_dispatch_count, scalar_dispatch_count};
+    use crate::scalar::test_hooks::{reset_scalar_dispatch_count, scalar_dispatch_count};
     use crate::types::{FitOptions, ProblemDims};
 
     #[test]
