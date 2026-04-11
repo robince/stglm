@@ -229,8 +229,6 @@ def _normalize_labels(value: Any, *, copy_policy: str) -> NDArray[np.int32]:
         raise StglmInputError(f"labels must be 1-D, got ndim={array.ndim}")
     if array.dtype.kind not in {"i", "u"}:
         raise StglmInputError("labels must use an integer dtype in v1")
-    if array.dtype.kind == "b":
-        raise StglmInputError("labels must use an integer dtype in v1")
     if array.size:
         label_min = int(np.min(array))
         label_max = int(np.max(array))

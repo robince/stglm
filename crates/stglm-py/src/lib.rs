@@ -45,20 +45,21 @@ fn fit_normalized<'py>(
     let c_data = extract_c_tensor("C", &c)?;
     let labels_data = extract_contiguous_labels(&labels)?;
 
-    let output = py.allow_threads(|| {
-        run_fit_from_slices(
-            &x_data,
-            x_shape,
-            &c_data,
-            &c_shape,
-            &labels_data,
-            &y_data,
-            y_shape,
-            rank_tol,
-            voxel_chunk_size,
-        )
-    })
-    .map_err(map_solver_error)?;
+    let output = py
+        .allow_threads(move || {
+            run_fit_from_slices(
+                x_data,
+                x_shape,
+                c_data,
+                c_shape,
+                labels_data,
+                y_data,
+                y_shape,
+                rank_tol,
+                voxel_chunk_size,
+            )
+        })
+        .map_err(map_solver_error)?;
 
     let betas = output.betas.into_pyarray(py);
     Ok((
@@ -80,12 +81,12 @@ fn fit_normalized<'py>(
 }
 
 fn run_fit_from_slices(
-    x_data: &[f64],
+    x_data: Vec<f64>,
     x_shape: (usize, usize),
-    c_data: &[f64],
-    c_shape: &[usize],
-    labels: &[i32],
-    y_data: &[f64],
+    c_data: Vec<f64>,
+    c_shape: Vec<usize>,
+    labels: Vec<i32>,
+    y_data: Vec<f64>,
     y_shape: (usize, usize),
     rank_tol: f64,
     voxel_chunk_size: usize,
@@ -93,7 +94,7 @@ fn run_fit_from_slices(
     let (t, p) = x_shape;
     let (y_t, v) = y_shape;
 
-    let (n, b, c_t) = match c_shape {
+    let (n, b, c_t) = match c_shape.as_slice() {
         [n, c_t] => (*n, 1, *c_t),
         [n, b, c_t] => (*n, *b, *c_t),
         _ => {
@@ -105,26 +106,55 @@ fn run_fit_from_slices(
         }
     };
 
-    let k = labels.iter().copied().max().map(|value| value as usize + 1).unwrap_or(0);
+    let k = derive_class_count(&labels)?;
     let dims = ProblemDims { t, p, n, b, k, v };
     let opts = FitOptions {
         rank_tol,
         voxel_chunk_size,
     };
 
-    let x = ColMajorMatrix::from_vec(t, p, x_data.to_vec())?;
-    let c = ColMajorTensor3::from_vec(t, n, b, c_data.to_vec())?;
-    let y = ColMajorMatrix::from_vec(t, v, y_data.to_vec())?;
+    let x = ColMajorMatrix::from_vec(t, p, x_data)?;
+    let c = ColMajorTensor3::from_vec(t, n, b, c_data)?;
+    let y = ColMajorMatrix::from_vec(t, v, y_data)?;
 
     let _ = y_t;
     let _ = c_t;
 
-    let output = fit_class_lss(&x, &c, labels, &y, dims, opts)?;
+    let output = fit_class_lss(&x, &c, &labels, &y, dims, opts)?;
     Ok(NativeFitOutput {
         betas: output.betas,
         diagnostics: output.diagnostics,
         dims: output.dims,
     })
+}
+
+fn derive_class_count(labels: &[i32]) -> Result<usize, StglmError> {
+    for (index, &label) in labels.iter().enumerate() {
+        if label < 0 {
+            return Err(StglmError::InvalidLabel {
+                index,
+                value: label,
+                n_classes: 0,
+            });
+        }
+    }
+
+    labels
+        .iter()
+        .copied()
+        .max()
+        .map(|value| {
+            usize::try_from(value)
+                .ok()
+                .and_then(|value| value.checked_add(1))
+                .ok_or_else(|| StglmError::ShapeMismatch {
+                    name: "labels",
+                    expected: "class labels convertible to a valid usize class count".to_string(),
+                    actual: format!("maximum label {value}"),
+                })
+        })
+        .transpose()
+        .map(|value| value.unwrap_or(0))
 }
 
 fn extract_fortran_matrix<'py>(
@@ -135,7 +165,9 @@ fn extract_fortran_matrix<'py>(
     let shape = view.shape();
     let strides = view.strides();
     if shape[0] == 0 || shape[1] == 0 {
-        return Err(StglmInputError::new_err(format!("{name} must not be empty")));
+        return Err(StglmInputError::new_err(format!(
+            "{name} must not be empty"
+        )));
     }
     let singleton_axis = shape[0] == 1 || shape[1] == 1;
     let fortran_contiguous = strides[0] == 1 && (singleton_axis || strides[1] == shape[0] as isize);
@@ -150,16 +182,23 @@ fn extract_fortran_matrix<'py>(
     Ok(data.to_vec())
 }
 
-fn extract_c_tensor<'py>(name: &'static str, array: &PyReadonlyArrayDyn<'py, f64>) -> PyResult<Vec<f64>> {
+fn extract_c_tensor<'py>(
+    name: &'static str,
+    array: &PyReadonlyArrayDyn<'py, f64>,
+) -> PyResult<Vec<f64>> {
     let view = array.as_array();
     let shape = view.shape();
     let strides = view.strides();
     if shape.iter().any(|dim| *dim == 0) {
-        return Err(StglmInputError::new_err(format!("{name} must not be empty")));
+        return Err(StglmInputError::new_err(format!(
+            "{name} must not be empty"
+        )));
     }
     let c_contiguous = match shape {
         [_n, t] => strides[0] == *t as isize && strides[1] == 1,
-        [_n, b, t] => strides[0] == (*b * *t) as isize && strides[1] == *t as isize && strides[2] == 1,
+        [_n, b, t] => {
+            strides[0] == (*b * *t) as isize && strides[1] == *t as isize && strides[2] == 1
+        }
         _ => {
             return Err(StglmInputError::new_err(format!(
                 "{name} must be 2-D or 3-D before entering Rust"
@@ -194,7 +233,12 @@ fn extract_contiguous_labels<'py>(array: &PyReadonlyArray1<'py, i32>) -> PyResul
 }
 
 fn map_solver_error(err: StglmError) -> PyErr {
-    StglmSolverError::new_err(err.to_string())
+    match err {
+        StglmError::ShapeMismatch { .. }
+        | StglmError::InvalidLabel { .. }
+        | StglmError::InvalidOption { .. } => StglmInputError::new_err(err.to_string()),
+        _ => StglmSolverError::new_err(err.to_string()),
+    }
 }
 
 #[pymodule]
@@ -209,6 +253,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::run_fit_from_slices;
+    use stglm_core::error::StglmError;
     use stglm_core::fit_class_lss;
     use stglm_core::types::FitOptions;
     use stglm_core::ProblemDims;
@@ -229,15 +274,12 @@ mod tests {
 
         let x = vec![1.0; t * p];
         let c = vec![
-            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0,
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0,
         ];
         let labels = vec![0, 1, 0, 1];
         let y = vec![
-            0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9,
-            1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4,
+            0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4,
         ];
 
         (x, (t, p), c, vec![n, t], labels, y, (t, v))
@@ -247,12 +289,12 @@ mod tests {
     fn scalar_bridge_matches_core_output() {
         let (x, x_shape, c, c_shape, labels, y, y_shape) = scalar_fixture();
         let bridged = run_fit_from_slices(
-            &x,
+            x.clone(),
             x_shape,
-            &c,
-            &c_shape,
-            &labels,
-            &y,
+            c.clone(),
+            c_shape.clone(),
+            labels.clone(),
+            y.clone(),
             y_shape,
             1e-10,
             256,
@@ -270,8 +312,15 @@ mod tests {
         let x_core = stglm_core::ColMajorMatrix::from_vec(dims.t, dims.p, x).unwrap();
         let c_core = stglm_core::ColMajorTensor3::from_vec(dims.t, dims.n, dims.b, c).unwrap();
         let y_core = stglm_core::ColMajorMatrix::from_vec(dims.t, dims.v, y).unwrap();
-        let direct = fit_class_lss(&x_core, &c_core, &labels, &y_core, dims, FitOptions::default())
-            .unwrap();
+        let direct = fit_class_lss(
+            &x_core,
+            &c_core,
+            &labels,
+            &y_core,
+            dims,
+            FitOptions::default(),
+        )
+        .unwrap();
 
         assert_eq!(bridged.betas, direct.betas);
         assert_eq!(bridged.dims, direct.dims);
@@ -283,35 +332,39 @@ mod tests {
         let t = 8;
         let x = vec![1.0; t];
         let c = vec![
-            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 1.0, 0.1, 0.0, 0.0, 0.0,
-            0.0, 0.0, 0.0, 0.5, 0.0, 0.1, 0.0, 0.0,
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.1, 0.0, 0.0,
         ];
         let labels = vec![0, 1, 0, 1];
         let y = vec![
-            0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9,
-            1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4,
+            0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4,
         ];
 
-        let bridged = run_fit_from_slices(
-            &x,
-            (t, 1),
-            &c,
-            &[4, 2, t],
-            &labels,
-            &y,
-            (t, 2),
-            1e-10,
-            256,
-        )
-        .unwrap();
+        let bridged =
+            run_fit_from_slices(x, (t, 1), c, vec![4, 2, t], labels, y, (t, 2), 1e-10, 256)
+                .unwrap();
 
         assert_eq!(bridged.dims.b, 2);
         assert_eq!(bridged.betas.len(), 4 * 2 * 2);
+    }
+
+    #[test]
+    fn negative_labels_are_rejected_before_class_count_derivation() {
+        let (x, x_shape, c, c_shape, mut labels, y, y_shape) = scalar_fixture();
+        labels[1] = -1;
+
+        let err = run_fit_from_slices(x, x_shape, c, c_shape, labels, y, y_shape, 1e-10, 256)
+            .unwrap_err();
+
+        assert_eq!(
+            err,
+            StglmError::InvalidLabel {
+                index: 1,
+                value: -1,
+                n_classes: 0,
+            }
+        );
     }
 }

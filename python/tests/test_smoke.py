@@ -25,6 +25,14 @@ class SmokeTests(unittest.TestCase):
         with self.assertRaisesRegex(stglm.StglmInputError, "labels must use an integer dtype"):
             stglm.fit(x, c, labels, y)
 
+    def test_negative_labels_are_rejected(self) -> None:
+        x, c, labels, y = small_fixture(basis=1)
+        labels = labels.copy()
+        labels[1] = -1
+
+        with self.assertRaisesRegex(stglm.StglmInputError, "labels must be non-negative"):
+            stglm.fit(x, c, labels, y)
+
     def test_check_finite_false_defers_to_solver(self) -> None:
         x, c, labels, y = small_fixture(basis=1)
         y = y.copy(order="F")
