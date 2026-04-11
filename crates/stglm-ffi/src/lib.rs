@@ -346,6 +346,7 @@ fn perm_fit_ffi(
     out_diag: *mut StglmDiag,
 ) -> Result<(), i32> {
     let handle = validate_handle(handle)?;
+    let handle = unsafe { handle.as_ref() };
     let labels_len = handle.trial_count;
     let out_len = checked_len3(handle.trial_count, handle.basis_count, handle.voxel_count)
         .ok_or(STGLM_STATUS_INVALID_INPUT)?;
@@ -369,6 +370,7 @@ fn perm_fit_many_ffi(
     out_diags: *mut StglmPermDiag,
 ) -> Result<(), i32> {
     let handle = validate_handle(handle)?;
+    let handle = unsafe { handle.as_ref() };
     let labels_len = handle
         .trial_count
         .checked_mul(permutation_count)
@@ -472,11 +474,8 @@ fn validate_mut_ptr<T>(ptr: *mut T, len: usize) -> Result<(), i32> {
     Ok(())
 }
 
-fn validate_handle(handle: *const StglmPermHandle) -> Result<&'static StglmPermHandle, i32> {
-    if handle.is_null() {
-        return Err(STGLM_STATUS_INVALID_INPUT);
-    }
-    Ok(unsafe { &*handle })
+fn validate_handle(handle: *const StglmPermHandle) -> Result<ptr::NonNull<StglmPermHandle>, i32> {
+    ptr::NonNull::new(handle as *mut StglmPermHandle).ok_or(STGLM_STATUS_INVALID_INPUT)
 }
 
 /// # Safety

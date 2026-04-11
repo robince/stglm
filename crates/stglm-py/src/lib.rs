@@ -389,9 +389,6 @@ fn extract_contiguous_labels<'py>(array: &PyReadonlyArray1<'py, i32>) -> PyResul
 
 fn extract_contiguous_labelings<'py>(array: &PyReadonlyArray2<'py, i32>) -> PyResult<Vec<i32>> {
     let view = array.as_array();
-    if view.shape()[0] == 0 || view.shape()[1] == 0 {
-        return Err(StglmInputError::new_err("labelings must not be empty"));
-    }
     if !array.is_c_contiguous() {
         return Err(StglmInputError::new_err(
             "labelings must be C-contiguous before entering Rust",

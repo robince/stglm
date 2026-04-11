@@ -127,6 +127,17 @@ class ApiTests(unittest.TestCase):
         self.assertIsNone(batch.diagnostics[2].error)
         self.assertTrue(np.isnan(batch.betas[1]).all())
 
+    def test_prepared_batch_allows_zero_permutations(self) -> None:
+        x, c, labels, y = small_fixture(basis=2)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+
+        empty = np.empty((0, labels.shape[0]), dtype=np.int32)
+        batch = prepared.fit_many(empty)
+
+        self.assertIsInstance(batch, PermutationBatchResult)
+        self.assertEqual(batch.betas.shape, (0, 2, 2, 4))
+        self.assertEqual(len(batch.diagnostics), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
