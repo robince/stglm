@@ -1,0 +1,17 @@
+[package]
+name = "stglm-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+numpy = "0.24"
+pyo3 = { version = "0.24", features = ["abi3-py310", "extension-module"] }
+stglm-core = { path = "../stglm-core" }
+
+[build-dependencies]
+pyo3-build-config = "0.24"
