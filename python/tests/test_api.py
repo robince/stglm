@@ -192,6 +192,39 @@ class ApiTests(unittest.TestCase):
             self.assertIsInstance(result, PermutationNpyResult)
             self.assertEqual(result.path, str(path))
 
+    def test_prepared_batch_options_preserve_parallel_equality(self) -> None:
+        x, c, labels, y = small_fixture(basis=2)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        labelings = np.array(
+            [
+                labels,
+                np.array([1, 0, 1, 0], dtype=np.int32),
+                np.array([0, 0, 1, 1], dtype=np.int32),
+                np.array([0, 1, 1, 0], dtype=np.int32),
+            ],
+            dtype=np.int32,
+        )
+
+        serial = prepared.fit_many(labelings, num_threads=1, block_size=2)
+        parallel = prepared.fit_many(labelings, num_threads=2, block_size=2)
+
+        np.testing.assert_allclose(serial.betas, parallel.betas)
+        self.assertEqual(serial.diagnostics, parallel.diagnostics)
+
+    def test_prepared_batch_rejects_invalid_threading_options(self) -> None:
+        x, c, labels, y = small_fixture(basis=1)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        labelings = np.array([labels], dtype=np.int32)
+
+        with self.assertRaisesRegex(stglm.StglmInputError, "num_threads must be a positive integer"):
+            prepared.fit_many(labelings, num_threads=0)
+
+        with self.assertRaisesRegex(stglm.StglmInputError, "block_size must be a positive integer"):
+            prepared.fit_many(labelings, block_size=0)
+
+        with self.assertRaisesRegex(stglm.StglmInputError, "num_threads must be an integer or None"):
+            prepared.fit_many(labelings, num_threads=np.bool_(True))
+
     def test_open_permutation_npy_rejects_fortran_order_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             path = Path(tmpdir) / "fortran.npy"

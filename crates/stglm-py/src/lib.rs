@@ -7,7 +7,8 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use stglm_core::{
     fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions,
-    PreparedPermutationProblem as NativePreparedPermutationProblem, ProblemDims, StglmError,
+    PermutationBatchOptions, PreparedPermutationProblem as NativePreparedPermutationProblem,
+    ProblemDims, StglmError,
 };
 
 create_exception!(stglm, StglmErrorPy, PyException);
@@ -241,10 +242,13 @@ impl PreparedPermutationFit {
         ))
     }
 
+    #[pyo3(signature = (labelings, *, num_threads=None, block_size=None))]
     fn fit_many<'py>(
         &self,
         py: Python<'py>,
         labelings: PyReadonlyArray2<'py, i32>,
+        num_threads: Option<usize>,
+        block_size: Option<usize>,
     ) -> PyResult<(
         Bound<'py, PyArray1<f64>>,
         Vec<(usize, usize, f64, usize, i32, Option<String>)>,
@@ -252,8 +256,15 @@ impl PreparedPermutationFit {
     )> {
         let permutation_count = labelings.shape()[0];
         let labelings_data = extract_contiguous_labelings(&labelings)?;
+        let options = PermutationBatchOptions {
+            num_threads,
+            block_size,
+        };
         let output = py
-            .allow_threads(move || self.inner.fit_many(&labelings_data, permutation_count))
+            .allow_threads(move || {
+                self.inner
+                    .fit_many_with_options(&labelings_data, permutation_count, options)
+            })
             .map_err(map_solver_error)?;
 
         let diagnostics = output
@@ -283,18 +294,29 @@ impl PreparedPermutationFit {
         ))
     }
 
+    #[pyo3(signature = (labelings, path, *, num_threads=None, block_size=None))]
     fn fit_many_npy(
         &self,
         py: Python<'_>,
         labelings: PyReadonlyArray2<'_, i32>,
         path: String,
+        num_threads: Option<usize>,
+        block_size: Option<usize>,
     ) -> PyResult<(String, String, String, bool, (usize, usize, usize, usize))> {
         let permutation_count = labelings.shape()[0];
         let labelings_data = extract_contiguous_labelings(&labelings)?;
+        let options = PermutationBatchOptions {
+            num_threads,
+            block_size,
+        };
         let output = py
             .allow_threads(move || {
-                self.inner
-                    .fit_many_to_npy(&labelings_data, permutation_count, &path)
+                self.inner.fit_many_to_npy_with_options(
+                    &labelings_data,
+                    permutation_count,
+                    &path,
+                    options,
+                )
             })
             .map_err(map_solver_error)?;
 

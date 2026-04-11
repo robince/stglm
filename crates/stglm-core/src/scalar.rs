@@ -1,7 +1,7 @@
 use crate::error::StglmError;
 use crate::matrix::ColMajorMatrix;
 use crate::setup::build_workspace_for_problem;
-use crate::types::{FitOptions, FitOutput, ProblemDims};
+use crate::types::{FitDiagnostics, FitOptions, FitOutput, ProblemDims};
 use crate::workspace::WorkspaceProblem;
 
 /// Scalar (B=1) dispatch entry point. Currently delegates to the general block
@@ -15,11 +15,28 @@ pub(crate) fn fit_scalar<P: WorkspaceProblem>(
     dims: ProblemDims,
     opts: FitOptions,
 ) -> Result<FitOutput, StglmError> {
+    let mut betas = vec![f64::NAN; dims.n * dims.b * dims.v];
+    let diagnostics = fit_scalar_into(problem, labels, y, dims, opts, &mut betas)?;
+    Ok(FitOutput {
+        betas,
+        dims,
+        diagnostics,
+    })
+}
+
+pub(crate) fn fit_scalar_into<P: WorkspaceProblem>(
+    problem: &P,
+    labels: &[i32],
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    opts: FitOptions,
+    out_betas: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
     #[cfg(test)]
     test_hooks::record_scalar_dispatch();
 
     let workspace = build_workspace_for_problem(problem, labels, dims, opts)?;
-    crate::apply::apply_workspace(&workspace, y, dims, opts.voxel_chunk_size)
+    crate::apply::apply_workspace_into(&workspace, y, dims, opts.voxel_chunk_size, out_betas)
 }
 
 #[cfg(test)]

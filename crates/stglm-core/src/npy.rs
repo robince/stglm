@@ -1,6 +1,9 @@
 use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 
 use crate::error::StglmError;
 
@@ -11,9 +14,10 @@ const NPY_MAGIC: &[u8; 6] = b"\x93NUMPY";
 
 /// Minimal single-writer `.npy` writer for incremental slab output.
 ///
-/// This implementation uses `seek` plus `write_all`, so concurrent writes to the
-/// same `NpyWriter` are not safe. Future threaded permutation output must give
-/// each worker its own file handle or switch the sink to mmap-backed writes.
+/// On Unix, payload writes use positioned `pwrite`-style I/O via `write_all_at`,
+/// so concurrent writers can safely target disjoint byte ranges through
+/// independent file descriptors. Non-Unix targets fall back to `seek` + write
+/// and remain single-writer only.
 pub struct NpyWriter {
     path: PathBuf,
     file: std::fs::File,
@@ -67,6 +71,18 @@ impl NpyWriter {
         })
     }
 
+    pub fn reopen(path: &Path, payload_offset: u64) -> Result<Self, StglmError> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(path)
+            .map_err(|err| io_error(path, err))?;
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            payload_offset,
+        })
+    }
+
     pub fn write_f64_values(
         &mut self,
         value_offset: usize,
@@ -79,16 +95,19 @@ impl NpyWriter {
                 expected: "non-overflowing byte offset".to_string(),
                 actual: format!("{value_offset} values overflow"),
             })?;
-        self.file
-            .seek(SeekFrom::Start(self.payload_offset + byte_offset as u64))
-            .map_err(|err| io_error(&self.path, err))?;
-        self.file
-            .write_all(f64_slice_as_bytes(values))
-            .map_err(|err| io_error(&self.path, err))
+        let start = self.payload_offset + byte_offset as u64;
+        write_all_at(&self.file, &self.path, start, f64_slice_as_bytes(values))
     }
 
     pub fn flush(&mut self) -> Result<(), StglmError> {
-        self.file.flush().map_err(|err| io_error(&self.path, err))
+        self.file.flush().map_err(|err| io_error(&self.path, err))?;
+        self.file
+            .sync_data()
+            .map_err(|err| io_error(&self.path, err))
+    }
+
+    pub fn payload_offset(&self) -> u64 {
+        self.payload_offset
     }
 }
 
@@ -158,6 +177,44 @@ fn io_error(path: &Path, err: std::io::Error) -> StglmError {
         path: path.display().to_string(),
         reason: err.to_string(),
     }
+}
+
+#[cfg(unix)]
+fn write_all_at(
+    file: &std::fs::File,
+    path: &Path,
+    mut offset: u64,
+    mut bytes: &[u8],
+) -> Result<(), StglmError> {
+    while !bytes.is_empty() {
+        let written = file
+            .write_at(bytes, offset)
+            .map_err(|err| io_error(path, err))?;
+        if written == 0 {
+            return Err(StglmError::Io {
+                path: path.display().to_string(),
+                reason: "positioned write returned 0 bytes".to_string(),
+            });
+        }
+        offset += written as u64;
+        bytes = &bytes[written..];
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn write_all_at(
+    file: &std::fs::File,
+    path: &Path,
+    offset: u64,
+    bytes: &[u8],
+) -> Result<(), StglmError> {
+    use std::io::{Seek, SeekFrom};
+
+    let mut file = file;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|err| io_error(path, err))?;
+    file.write_all(bytes).map_err(|err| io_error(path, err))
 }
 
 fn f64_slice_as_bytes(values: &[f64]) -> &[u8] {

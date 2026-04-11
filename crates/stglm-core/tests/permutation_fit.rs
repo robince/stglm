@@ -4,7 +4,7 @@ use approx::assert_relative_eq;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use stglm_core::{fit_class_lss, PreparedPermutationProblem};
+use stglm_core::{fit_class_lss, PermutationBatchOptions, PreparedPermutationProblem};
 use support::{small_multibasis_fixture, trialwise_direct_ols};
 
 #[test]
@@ -204,6 +204,160 @@ fn npy_batch_output_marks_failed_relabelings_with_nan_slabs_and_status_rows() {
     assert_eq!(diag_values[10], 0.0);
 
     cleanup_paths(&[output_path, npy.diagnostics_path]);
+}
+
+#[test]
+fn batch_options_preserve_serial_parallel_memory_equality() {
+    let fixture = small_multibasis_fixture();
+    let prepared = PreparedPermutationProblem::new(
+        fixture.x.clone(),
+        fixture.c.clone(),
+        fixture.y.clone(),
+        fixture.opts,
+    )
+    .unwrap();
+    let labelings = vec![
+        0, 1, 0, 1, //
+        1, 0, 1, 0, //
+        0, 0, 1, 1, //
+        0, 1, 1, 0, //
+        1, 1, 0, 0,
+    ];
+
+    let serial = prepared
+        .fit_many_with_options(
+            &labelings,
+            5,
+            PermutationBatchOptions {
+                num_threads: Some(1),
+                block_size: Some(2),
+            },
+        )
+        .unwrap();
+    let parallel = prepared
+        .fit_many_with_options(
+            &labelings,
+            5,
+            PermutationBatchOptions {
+                num_threads: Some(2),
+                block_size: Some(2),
+            },
+        )
+        .unwrap();
+    let auto = prepared
+        .fit_many_with_options(
+            &labelings,
+            5,
+            PermutationBatchOptions {
+                num_threads: None,
+                block_size: None,
+            },
+        )
+        .unwrap();
+
+    assert_eq!(serial.diagnostics, parallel.diagnostics);
+    assert_eq!(serial.diagnostics, auto.diagnostics);
+    for (lhs, rhs) in serial.betas.iter().zip(parallel.betas.iter()) {
+        assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
+    }
+    for (lhs, rhs) in serial.betas.iter().zip(auto.betas.iter()) {
+        assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
+    }
+}
+
+#[test]
+fn batch_options_preserve_serial_parallel_npy_equality() {
+    let fixture = small_multibasis_fixture();
+    let prepared = PreparedPermutationProblem::new(
+        fixture.x.clone(),
+        fixture.c.clone(),
+        fixture.y.clone(),
+        fixture.opts,
+    )
+    .unwrap();
+    let labelings = vec![
+        0, 1, 0, 1, //
+        1, 0, 1, 0, //
+        0, 0, 1, 1, //
+        0, 1, 1, 0,
+    ];
+    let serial_path = unique_test_path("permutation-serial.npy");
+    let parallel_path = unique_test_path("permutation-parallel.npy");
+
+    let serial = prepared
+        .fit_many_to_npy_with_options(
+            &labelings,
+            4,
+            &serial_path,
+            PermutationBatchOptions {
+                num_threads: Some(1),
+                block_size: Some(2),
+            },
+        )
+        .unwrap();
+    let parallel = prepared
+        .fit_many_to_npy_with_options(
+            &labelings,
+            4,
+            &parallel_path,
+            PermutationBatchOptions {
+                num_threads: Some(2),
+                block_size: Some(2),
+            },
+        )
+        .unwrap();
+
+    let (_, serial_betas) = load_npy_f64(&serial.path);
+    let (_, serial_diag) = load_npy_f64(&serial.diagnostics_path);
+    let (_, parallel_betas) = load_npy_f64(&parallel.path);
+    let (_, parallel_diag) = load_npy_f64(&parallel.diagnostics_path);
+
+    assert_eq!(serial_betas, parallel_betas);
+    assert_eq!(serial_diag, parallel_diag);
+
+    cleanup_paths(&[
+        serial_path,
+        serial.diagnostics_path,
+        parallel_path,
+        parallel.diagnostics_path,
+    ]);
+}
+
+#[test]
+fn batch_options_reject_zero_values() {
+    let fixture = small_multibasis_fixture();
+    let prepared = PreparedPermutationProblem::new(
+        fixture.x.clone(),
+        fixture.c.clone(),
+        fixture.y.clone(),
+        fixture.opts,
+    )
+    .unwrap();
+    let labelings = vec![0, 1, 0, 1];
+
+    let num_threads_err = prepared
+        .fit_many_with_options(
+            &labelings,
+            1,
+            PermutationBatchOptions {
+                num_threads: Some(0),
+                block_size: None,
+            },
+        )
+        .unwrap_err();
+    assert!(num_threads_err.to_string().contains("num_threads"));
+
+    let block_size_err = prepared
+        .fit_many_with_options(
+            &labelings,
+            1,
+            PermutationBatchOptions {
+                num_threads: None,
+                block_size: Some(0),
+            },
+        )
+        .unwrap_err();
+    assert!(block_size_err.to_string().contains("block_size"));
 }
 
 fn unique_test_path(file_name: &str) -> PathBuf {

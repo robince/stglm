@@ -89,6 +89,32 @@ verifyEqual(testCase, numel(diag), 3);
 verifyEqual(testCase, diag(2).status, diag_batch(2).status);
 end
 
+function testPreparedPermutationBatchOptionsPreserveParallelEquality(testCase)
+X = ones(4, 1);
+C = zeros(4, 1, 4);
+C(:, 1, 1) = [1; 0; 0; 0];
+C(:, 1, 2) = [0; 1; 0; 0];
+C(:, 1, 3) = [0; 0; 1; 0];
+C(:, 1, 4) = [0; 0; 0; 1];
+Y = reshape(1:8, 4, 2);
+
+perm = stglm_prepare_permutation_fit(X, C, Y, struct('rank_tol', 1e-10, 'voxel_chunk_size', 8));
+cleanup = onCleanup(@() delete(perm)); %#ok<NASGU>
+
+labelings = int32([
+    0 1 0 0;
+    1 0 0 1;
+    0 1 1 1;
+    1 0 1 0
+]);
+
+[serialBetas, serialDiag] = perm.fit_many(labelings, struct('num_threads', 1, 'block_size', 2));
+[parallelBetas, parallelDiag] = perm.fit_many(labelings, struct('num_threads', 2, 'block_size', 2));
+
+verifyEqual(testCase, parallelBetas, serialBetas, 'AbsTol', 1e-10);
+verifyEqual(testCase, [parallelDiag.status], [serialDiag.status]);
+end
+
 function deleteTemporaryOutputs(path)
 if exist(path, 'file')
     delete(path);
