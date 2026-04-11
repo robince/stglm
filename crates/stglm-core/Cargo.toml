@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+python-static-openblas-macos = []
+
 [dependencies]
 thiserror.workspace = true
 lapacke = "0.5"

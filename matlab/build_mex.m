@@ -18,6 +18,16 @@ originalDir = pwd();
 cleanup = onCleanup(@() cd(originalDir));
 cd(root);
 
+if ismac
+    % rustc fails if MACOSX_DEPLOYMENT_TARGET is set to an empty string.
+    macosDeploymentTarget = '15.0';
+    originalDeploymentTarget = getenv('MACOSX_DEPLOYMENT_TARGET');
+    restoreDeploymentTarget = onCleanup(@() setenv('MACOSX_DEPLOYMENT_TARGET', originalDeploymentTarget)); %#ok<NASGU>
+    if isempty(strtrim(originalDeploymentTarget))
+        setenv('MACOSX_DEPLOYMENT_TARGET', macosDeploymentTarget);
+    end
+end
+
 status = system(sprintf('"%s" rustc -p stglm-ffi --release -- --crate-type staticlib', cargoExe));
 if status ~= 0
     error('build_mex:cargoFailed', 'cargo rustc failed with status %d using %s.', status, cargoExe);
@@ -39,10 +49,6 @@ baseMexArgs = { ...
 };
 
 if ismac
-    macosDeploymentTarget = '15.0';
-    originalDeploymentTarget = getenv('MACOSX_DEPLOYMENT_TARGET');
-    restoreDeploymentTarget = onCleanup(@() setenv('MACOSX_DEPLOYMENT_TARGET', originalDeploymentTarget)); %#ok<NASGU>
-    setenv('MACOSX_DEPLOYMENT_TARGET', macosDeploymentTarget);
     baseMexArgs = [
         baseMexArgs(1:2), ...
         { ...

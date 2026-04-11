@@ -1,0 +1,4 @@
+[env]
+# Some environments export MACOSX_DEPLOYMENT_TARGET as an empty string,
+# which causes rustc to fail while probing target info.
+MACOSX_DEPLOYMENT_TARGET = { value = "15.0", force = true }

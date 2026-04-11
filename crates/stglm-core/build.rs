@@ -4,6 +4,7 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(stglm_has_openblas)");
     println!("cargo:rerun-if-env-changed=OPENBLAS_DIR");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PYTHON_STATIC_OPENBLAS_MACOS");
     println!("cargo:rerun-if-changed=/opt/homebrew/opt/openblas/lib");
     println!("cargo:rerun-if-changed=/usr/local/opt/openblas/lib");
 
@@ -18,9 +19,53 @@ fn main() {
             lib_dir.display()
         );
     }
-    println!("cargo:rustc-link-search=native={}", lib_dir.display());
-    println!("cargo:rustc-link-lib=dylib=openblas");
+
+    if cfg!(target_os = "macos") && python_static_openblas_macos_enabled() {
+        link_macos_homebrew_openblas(&root, &lib_dir);
+    } else {
+        println!("cargo:rustc-link-search=native={}", lib_dir.display());
+        println!("cargo:rustc-link-lib=dylib=openblas");
+    }
     println!("cargo:rustc-cfg=stglm_has_openblas");
+}
+
+fn link_macos_homebrew_openblas(root: &PathBuf, lib_dir: &PathBuf) {
+    println!("cargo:rustc-link-search=native={}", lib_dir.display());
+
+    // Prefer static archives on macOS so editable Python builds do not depend
+    // on delocate repairing Homebrew's libopenblas dylib and its GCC runtime
+    // dependency chain (libgfortran/libquadmath).
+    println!("cargo:rustc-link-lib=static=openblas");
+
+    let gcc_lib_dir = root.parent().and_then(|prefix| {
+        prefix
+            .join("gcc/lib/gcc/current")
+            .exists()
+            .then(|| prefix.join("gcc/lib/gcc/current"))
+    });
+    if let Some(gcc_lib_dir) = gcc_lib_dir {
+        println!("cargo:rustc-link-search=native={}", gcc_lib_dir.display());
+        println!("cargo:rustc-link-lib=static=gfortran");
+        println!("cargo:rustc-link-lib=static=quadmath");
+    }
+
+    let libomp_lib_dir = root.parent().and_then(|prefix| {
+        prefix
+            .join("libomp/lib")
+            .exists()
+            .then(|| prefix.join("libomp/lib"))
+    });
+    if let Some(libomp_lib_dir) = libomp_lib_dir {
+        println!(
+            "cargo:rustc-link-search=native={}",
+            libomp_lib_dir.display()
+        );
+        println!("cargo:rustc-link-lib=static=omp");
+    }
+}
+
+fn python_static_openblas_macos_enabled() -> bool {
+    env::var_os("CARGO_FEATURE_PYTHON_STATIC_OPENBLAS_MACOS").is_some()
 }
 
 fn openblas_root() -> Option<PathBuf> {

@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 numpy = "0.24"
 pyo3 = { version = "0.24", features = ["abi3-py310", "extension-module"] }
-stglm-core = { path = "../stglm-core" }
+stglm-core = { path = "../stglm-core", features = ["python-static-openblas-macos"] }
 
 [build-dependencies]
 pyo3-build-config = "0.24"

@@ -3,8 +3,15 @@
 ## Install
 
 ```bash
-pip install -e .
-# or: maturin develop
+uv venv
+uv pip install -e .
+# or: uv tool run maturin develop
+```
+
+Direct GitHub installs also work, but they build the Rust extension locally:
+
+```bash
+uv pip install "git+https://github.com/<owner>/stglm.git"
 ```
 
 ## Dimensions

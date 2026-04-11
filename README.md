@@ -26,6 +26,77 @@ On Windows (PowerShell):
 matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
 ```
 
+## Python
+
+The Python package is built with `maturin` from the Rust crate in
+`crates/stglm-py`. Today the install story is source-based: installing from a
+checkout or directly from GitHub compiles the native extension locally, so the
+user needs a working Rust toolchain.
+
+### Using uv from a checkout
+
+Create a virtual environment and install the package in editable mode:
+
+```bash
+uv venv
+uv pip install -e .
+```
+
+Run the Python tests:
+
+```bash
+uv run pytest python/tests
+```
+
+If you prefer to build via `maturin` directly:
+
+```bash
+uv tool run maturin develop
+```
+
+### Installing directly from GitHub
+
+Users can install straight from the repo with `uv` or `pip`:
+
+```bash
+uv pip install "git+https://github.com/<owner>/stglm.git"
+```
+
+```bash
+pip install "git+https://github.com/<owner>/stglm.git"
+```
+
+That works with the current packaging, but it still builds from source, so the
+machine doing the install needs:
+
+- Python 3.10+
+- a Rust toolchain (`cargo`/`rustc`)
+- a normal native build environment for the platform
+
+### Making installs easy for other users
+
+If you want installs to be easy for users who do not have Rust set up, publish
+binary wheels. The usual path is:
+
+1. build wheels in GitHub Actions with `maturin build`
+2. publish them to PyPI on tagged releases
+3. keep source installs as the fallback for unsupported platforms
+
+Once wheels exist on PyPI, the user experience becomes the usual:
+
+```bash
+uv pip install stglm
+```
+
+or:
+
+```bash
+pip install stglm
+```
+
+Without wheels, installs from GitHub are fine for technical users, but they are
+not the low-friction path for a typical Python user.
+
 Run the Matlab smoke test:
 
 ```bash
@@ -55,7 +126,8 @@ Matlab layout:
 
 ## Python Wrapper Plan
 
-The Python wrapper is planned to expose NumPy-friendly shapes while preserving the Rust core's preferred memory layout.
+The Python wrapper exposes NumPy-friendly shapes while preserving the Rust
+core's preferred memory layout.
 
 Python design split:
 
@@ -91,20 +163,6 @@ These choices are intentional:
 Planned Python return type:
 
 - `stglm.fit(...)` returns a `FitResult` with `.betas`, `.diagnostics`, and `.dims`
-
-## Python
-
-Build an editable install:
-
-```bash
-pip install -e .
-```
-
-Or with maturin directly:
-
-```bash
-maturin develop
-```
 
 Public Python API:
 
