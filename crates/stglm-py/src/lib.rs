@@ -6,8 +6,8 @@ use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use stglm_core::{
-    fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions, ProblemDims,
-    StglmError,
+    fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions,
+    PreparedPermutationProblem as NativePreparedPermutationProblem, ProblemDims, StglmError,
 };
 
 create_exception!(stglm, StglmErrorPy, PyException);
@@ -19,6 +19,11 @@ struct NativeFitOutput {
     betas: Vec<f64>,
     diagnostics: FitDiagnostics,
     dims: ProblemDims,
+}
+
+#[pyclass(module = "stglm._native")]
+struct PreparedPermutationFit {
+    inner: NativePreparedPermutationProblem,
 }
 
 #[pyfunction]
@@ -80,6 +85,42 @@ fn fit_normalized<'py>(
     ))
 }
 
+#[pyfunction]
+#[pyo3(signature = (x, c, y, *, rank_tol, voxel_chunk_size))]
+fn prepare_permutation_fit_normalized(
+    x: PyReadonlyArray2<'_, f64>,
+    c: PyReadonlyArrayDyn<'_, f64>,
+    y: PyReadonlyArray2<'_, f64>,
+    rank_tol: f64,
+    voxel_chunk_size: usize,
+) -> PyResult<PreparedPermutationFit> {
+    let x_shape = (x.shape()[0], x.shape()[1]);
+    let y_shape = (y.shape()[0], y.shape()[1]);
+    let c_shape = c.shape().to_vec();
+
+    let x_data = extract_fortran_matrix("X", &x)?;
+    let y_data = extract_fortran_matrix("Y", &y)?;
+    let c_data = extract_c_tensor("C", &c)?;
+
+    let inner = Python::with_gil(|py| {
+        py.allow_threads(move || {
+            prepare_problem_from_slices(
+                x_data,
+                x_shape,
+                c_data,
+                c_shape,
+                y_data,
+                y_shape,
+                rank_tol,
+                voxel_chunk_size,
+            )
+        })
+    })
+    .map_err(map_solver_error)?;
+
+    Ok(PreparedPermutationFit { inner })
+}
+
 fn run_fit_from_slices(
     x_data: Vec<f64>,
     x_shape: (usize, usize),
@@ -126,6 +167,120 @@ fn run_fit_from_slices(
         diagnostics: output.diagnostics,
         dims: output.dims,
     })
+}
+
+fn prepare_problem_from_slices(
+    x_data: Vec<f64>,
+    x_shape: (usize, usize),
+    c_data: Vec<f64>,
+    c_shape: Vec<usize>,
+    y_data: Vec<f64>,
+    y_shape: (usize, usize),
+    rank_tol: f64,
+    voxel_chunk_size: usize,
+) -> Result<NativePreparedPermutationProblem, StglmError> {
+    let (t, p) = x_shape;
+    let (y_t, v) = y_shape;
+
+    let (n, b, c_t) = match c_shape.as_slice() {
+        [n, c_t] => (*n, 1, *c_t),
+        [n, b, c_t] => (*n, *b, *c_t),
+        _ => {
+            return Err(StglmError::ShapeMismatch {
+                name: "C",
+                expected: "2-D or 3-D tensor".to_string(),
+                actual: format!("{} dimensions", c_shape.len()),
+            })
+        }
+    };
+
+    let opts = FitOptions {
+        rank_tol,
+        voxel_chunk_size,
+    };
+
+    let x = ColMajorMatrix::from_vec(t, p, x_data)?;
+    let c = ColMajorTensor3::from_vec(c_t, n, b, c_data)?;
+    let y = ColMajorMatrix::from_vec(y_t, v, y_data)?;
+
+    NativePreparedPermutationProblem::new(x, c, y, opts)
+}
+
+#[pymethods]
+impl PreparedPermutationFit {
+    fn fit<'py>(
+        &self,
+        py: Python<'py>,
+        labels: PyReadonlyArray1<'py, i32>,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<f64>>,
+        (usize, usize, f64),
+        (usize, usize, usize, usize, usize, usize),
+    )> {
+        let labels_data = extract_contiguous_labels(&labels)?;
+        let output = py
+            .allow_threads(move || self.inner.fit(&labels_data))
+            .map_err(map_solver_error)?;
+
+        let betas = output.betas.into_pyarray(py);
+        Ok((
+            betas,
+            (
+                output.diagnostics.invalid_trial_count,
+                output.diagnostics.rank,
+                output.diagnostics.rcond_estimate,
+            ),
+            (
+                output.dims.t,
+                output.dims.p,
+                output.dims.n,
+                output.dims.b,
+                output.dims.k,
+                output.dims.v,
+            ),
+        ))
+    }
+
+    fn fit_many<'py>(
+        &self,
+        py: Python<'py>,
+        labelings: PyReadonlyArray2<'py, i32>,
+    ) -> PyResult<(
+        Bound<'py, PyArray1<f64>>,
+        Vec<(usize, usize, f64, usize, Option<String>)>,
+        (usize, usize, usize, usize),
+    )> {
+        let permutation_count = labelings.shape()[0];
+        let labelings_data = extract_contiguous_labelings(&labelings)?;
+        let output = py
+            .allow_threads(move || self.inner.fit_many(&labelings_data, permutation_count))
+            .map_err(map_solver_error)?;
+
+        let diagnostics = output
+            .diagnostics
+            .into_iter()
+            .map(|diag| {
+                (
+                    diag.invalid_trial_count,
+                    diag.rank,
+                    diag.rcond_estimate,
+                    diag.class_count,
+                    diag.error,
+                )
+            })
+            .collect();
+
+        Ok((
+            output.betas.into_pyarray(py),
+            diagnostics,
+            (
+                output.permutation_count,
+                output.voxel_count,
+                output.basis_count,
+                output.trial_count,
+            ),
+        ))
+    }
 }
 
 fn derive_class_count(labels: &[i32]) -> Result<usize, StglmError> {
@@ -232,6 +387,19 @@ fn extract_contiguous_labels<'py>(array: &PyReadonlyArray1<'py, i32>) -> PyResul
     Ok(data.to_vec())
 }
 
+fn extract_contiguous_labelings<'py>(array: &PyReadonlyArray2<'py, i32>) -> PyResult<Vec<i32>> {
+    let view = array.as_array();
+    if !array.is_c_contiguous() {
+        return Err(StglmInputError::new_err(
+            "labelings must be C-contiguous before entering Rust",
+        ));
+    }
+    let data = view.as_slice_memory_order().ok_or_else(|| {
+        StglmInputError::new_err("labelings must be contiguous before entering Rust")
+    })?;
+    Ok(data.to_vec())
+}
+
 fn map_solver_error(err: StglmError) -> PyErr {
     match err {
         StglmError::ShapeMismatch { .. }
@@ -244,6 +412,8 @@ fn map_solver_error(err: StglmError) -> PyErr {
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(fit_normalized, m)?)?;
+    m.add_function(wrap_pyfunction!(prepare_permutation_fit_normalized, m)?)?;
+    m.add_class::<PreparedPermutationFit>()?;
     m.add("StglmError", m.py().get_type::<StglmErrorPy>())?;
     m.add("StglmInputError", m.py().get_type::<StglmInputError>())?;
     m.add("StglmSolverError", m.py().get_type::<StglmSolverError>())?;

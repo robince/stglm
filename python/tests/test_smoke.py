@@ -41,6 +41,14 @@ class SmokeTests(unittest.TestCase):
         with self.assertRaises(stglm.StglmSolverError):
             stglm.fit(x, c, labels, y, check_finite=False)
 
+    def test_prepared_batch_rejects_negative_labelings(self) -> None:
+        x, c, _, y = small_fixture(basis=1)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        labelings = np.array([[0, 1, 0, 1], [0, -1, 0, 1]], dtype=np.int64)
+
+        with self.assertRaisesRegex(stglm.StglmInputError, "labelings must be non-negative"):
+            prepared.fit_many(labelings)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,8 +2,8 @@ use std::slice;
 use std::{panic, ptr};
 
 use stglm_core::{
-    fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions, ProblemDims,
-    StglmError,
+    fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions,
+    PreparedPermutationProblem, ProblemDims, StglmError,
 };
 
 pub const STGLM_STATUS_OK: i32 = 0;
@@ -48,6 +48,23 @@ pub struct StglmDiag {
     pub invalid_trial_count: u64,
     pub rank: u64,
     pub rcond_estimate: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StglmPermDiag {
+    pub invalid_trial_count: u64,
+    pub rank: u64,
+    pub rcond_estimate: f64,
+    pub class_count: u64,
+    pub status: i32,
+}
+
+pub struct StglmPermHandle {
+    inner: PreparedPermutationProblem,
+    trial_count: usize,
+    basis_count: usize,
+    voxel_count: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -105,6 +122,100 @@ pub unsafe extern "C" fn stglm_fit_class_lss(
                 ptr::write(out_diag, StglmDiag::default());
             }
             STGLM_STATUS_INTERNAL_ERROR
+        }
+    }
+}
+
+/// # Safety
+///
+/// `x`, `c`, and `y` must each point to readable buffers with lengths implied
+/// by `dims` (ignoring `dims.k`). `out_handle` must be non-null and point to
+/// writable storage for one handle pointer. All input buffers must remain valid
+/// for the duration of the call and use the canonical layouts documented in
+/// `include/stglm.h`.
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_prepare(
+    x: *const f64,
+    c: *const f64,
+    y: *const f64,
+    dims: StglmDims,
+    opts: StglmOptions,
+    out_handle: *mut *mut StglmPermHandle,
+) -> i32 {
+    match panic::catch_unwind(|| perm_prepare_ffi(x, c, y, dims, opts, out_handle)) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => {
+            if !out_handle.is_null() {
+                unsafe {
+                    *out_handle = ptr::null_mut();
+                }
+            }
+            STGLM_STATUS_INTERNAL_ERROR
+        }
+    }
+}
+
+/// # Safety
+///
+/// `handle` must be a valid pointer returned by [`stglm_perm_prepare`].
+/// `labels` must point to `N` readable `int32` values where `N` is the trial
+/// count captured in the handle. `out_betas` must point to writable storage for
+/// `N * B * V` doubles. `out_diag` may be null; if non-null it must point to
+/// writable storage for one [`StglmDiag`].
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_fit(
+    handle: *const StglmPermHandle,
+    labels: *const i32,
+    out_betas: *mut f64,
+    out_diag: *mut StglmDiag,
+) -> i32 {
+    match panic::catch_unwind(|| perm_fit_ffi(handle, labels, out_betas, out_diag)) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => {
+            if !out_diag.is_null() {
+                ptr::write(out_diag, StglmDiag::default());
+            }
+            STGLM_STATUS_INTERNAL_ERROR
+        }
+    }
+}
+
+/// # Safety
+///
+/// `handle` must be a valid pointer returned by [`stglm_perm_prepare`].
+/// `labelings` must point to `permutation_count * N` readable `int32` values in
+/// row-major `(permutation, trial)` order. `out_betas` must point to writable
+/// storage for `permutation_count * N * B * V` doubles. `out_diags` may be
+/// null; if non-null it must point to writable storage for `permutation_count`
+/// [`StglmPermDiag`] records.
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_fit_many(
+    handle: *const StglmPermHandle,
+    labelings: *const i32,
+    permutation_count: usize,
+    out_betas: *mut f64,
+    out_diags: *mut StglmPermDiag,
+) -> i32 {
+    match panic::catch_unwind(|| {
+        perm_fit_many_ffi(handle, labelings, permutation_count, out_betas, out_diags)
+    }) {
+        Ok(Ok(())) => STGLM_STATUS_OK,
+        Ok(Err(status)) => status,
+        Err(_) => STGLM_STATUS_INTERNAL_ERROR,
+    }
+}
+
+/// # Safety
+///
+/// `handle` must be either null or a pointer previously returned by
+/// [`stglm_perm_prepare`] that has not already been freed.
+#[no_mangle]
+pub unsafe extern "C" fn stglm_perm_free(handle: *mut StglmPermHandle) {
+    if !handle.is_null() {
+        unsafe {
+            drop(Box::from_raw(handle));
         }
     }
 }
@@ -176,6 +287,171 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     Ok(())
 }
 
+fn perm_prepare_ffi(
+    x: *const f64,
+    c: *const f64,
+    y: *const f64,
+    dims: StglmDims,
+    opts: StglmOptions,
+    out_handle: *mut *mut StglmPermHandle,
+) -> Result<(), i32> {
+    if out_handle.is_null() {
+        return Err(STGLM_STATUS_INVALID_INPUT);
+    }
+
+    let x_len = checked_len2(dims.t, dims.p).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let c_len = checked_len3(dims.t, dims.n, dims.b).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let y_len = checked_len2(dims.t, dims.v).ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    if x_len == 0 || c_len == 0 || y_len == 0 {
+        return Err(STGLM_STATUS_INVALID_INPUT);
+    }
+
+    validate_const_ptr(x, x_len)?;
+    validate_const_ptr(c, c_len)?;
+    validate_const_ptr(y, y_len)?;
+
+    let x = ColMajorMatrix::from_vec(dims.t, dims.p, unsafe { as_const_slice(x, x_len) }.to_vec())
+        .map_err(map_core_error)?;
+    let c = ColMajorTensor3::from_vec(
+        dims.t,
+        dims.n,
+        dims.b,
+        unsafe { as_const_slice(c, c_len) }.to_vec(),
+    )
+    .map_err(map_core_error)?;
+    let y = ColMajorMatrix::from_vec(dims.t, dims.v, unsafe { as_const_slice(y, y_len) }.to_vec())
+        .map_err(map_core_error)?;
+    let opts = FitOptions {
+        rank_tol: opts.rank_tol,
+        voxel_chunk_size: opts.voxel_chunk_size,
+    };
+
+    let prepared = PreparedPermutationProblem::new(x, c, y, opts).map_err(map_core_error)?;
+    let handle = Box::new(StglmPermHandle {
+        trial_count: prepared.trial_count(),
+        basis_count: prepared.basis_count(),
+        voxel_count: prepared.voxel_count(),
+        inner: prepared,
+    });
+    unsafe {
+        *out_handle = Box::into_raw(handle);
+    }
+    Ok(())
+}
+
+fn perm_fit_ffi(
+    handle: *const StglmPermHandle,
+    labels: *const i32,
+    out_betas: *mut f64,
+    out_diag: *mut StglmDiag,
+) -> Result<(), i32> {
+    let handle = validate_handle(handle)?;
+    let handle = unsafe { handle.as_ref() };
+    let labels_len = handle.trial_count;
+    let out_len = checked_len3(handle.trial_count, handle.basis_count, handle.voxel_count)
+        .ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    validate_const_ptr(labels, labels_len)?;
+    validate_mut_ptr(out_betas, out_len)?;
+
+    let labels = unsafe { as_const_slice(labels, labels_len) };
+    let result = handle.inner.fit(labels).map_err(map_core_error)?;
+    unsafe { as_mut_slice(out_betas, out_len) }.copy_from_slice(&result.betas);
+    if !out_diag.is_null() {
+        write_diag(out_diag, map_diag(&result.diagnostics));
+    }
+    Ok(())
+}
+
+fn perm_fit_many_ffi(
+    handle: *const StglmPermHandle,
+    labelings: *const i32,
+    permutation_count: usize,
+    out_betas: *mut f64,
+    out_diags: *mut StglmPermDiag,
+) -> Result<(), i32> {
+    let handle = validate_handle(handle)?;
+    let handle = unsafe { handle.as_ref() };
+    let labels_len = handle
+        .trial_count
+        .checked_mul(permutation_count)
+        .ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let single_len = checked_len3(handle.trial_count, handle.basis_count, handle.voxel_count)
+        .ok_or(STGLM_STATUS_INVALID_INPUT)?;
+    let out_len = single_len
+        .checked_mul(permutation_count)
+        .ok_or(STGLM_STATUS_INVALID_INPUT)?;
+
+    if permutation_count == 0 {
+        return Ok(());
+    }
+
+    validate_const_ptr(labelings, labels_len)?;
+    validate_mut_ptr(out_betas, out_len)?;
+    if !out_diags.is_null() {
+        validate_mut_ptr(out_diags, permutation_count)?;
+    }
+
+    let labelings = unsafe { as_const_slice(labelings, labels_len) };
+    for (index, &label) in labelings.iter().enumerate() {
+        if label < 0 {
+            return Err(map_core_error(StglmError::InvalidLabel {
+                index,
+                value: label,
+                n_classes: 0,
+            }));
+        }
+    }
+
+    let out_betas_slice = unsafe { as_mut_slice(out_betas, out_len) };
+
+    for permutation_index in 0..permutation_count {
+        let labels_start = permutation_index * handle.trial_count;
+        let labels_end = labels_start + handle.trial_count;
+        let labels = &labelings[labels_start..labels_end];
+        let beta_start = permutation_index * single_len;
+        let beta_end = beta_start + single_len;
+
+        let class_count = labels
+            .iter()
+            .copied()
+            .max()
+            .map(|value| value as u64 + 1)
+            .unwrap_or(0);
+
+        let diag = match handle.inner.fit(labels) {
+            Ok(result) => {
+                out_betas_slice[beta_start..beta_end].copy_from_slice(&result.betas);
+                StglmPermDiag {
+                    invalid_trial_count: u64::try_from(result.diagnostics.invalid_trial_count)
+                        .unwrap_or(u64::MAX),
+                    rank: u64::try_from(result.diagnostics.rank).unwrap_or(u64::MAX),
+                    rcond_estimate: result.diagnostics.rcond_estimate,
+                    class_count,
+                    status: STGLM_STATUS_OK,
+                }
+            }
+            Err(err) => {
+                out_betas_slice[beta_start..beta_end].fill(f64::NAN);
+                StglmPermDiag {
+                    invalid_trial_count: 0,
+                    rank: 0,
+                    rcond_estimate: f64::NAN,
+                    class_count,
+                    status: map_core_error(err),
+                }
+            }
+        };
+
+        if !out_diags.is_null() {
+            unsafe {
+                *out_diags.add(permutation_index) = diag;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn checked_len2(a: usize, b: usize) -> Option<usize> {
     a.checked_mul(b)
 }
@@ -196,6 +472,10 @@ fn validate_mut_ptr<T>(ptr: *mut T, len: usize) -> Result<(), i32> {
         return Err(STGLM_STATUS_INVALID_INPUT);
     }
     Ok(())
+}
+
+fn validate_handle(handle: *const StglmPermHandle) -> Result<ptr::NonNull<StglmPermHandle>, i32> {
+    ptr::NonNull::new(handle as *mut StglmPermHandle).ok_or(STGLM_STATUS_INVALID_INPUT)
 }
 
 /// # Safety

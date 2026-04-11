@@ -36,6 +36,16 @@ typedef struct {
     double rcond_estimate;
 } StglmDiag;
 
+typedef struct {
+    uint64_t invalid_trial_count;
+    uint64_t rank;
+    double rcond_estimate;
+    uint64_t class_count;
+    int32_t status;
+} StglmPermDiag;
+
+typedef struct stglm_perm_handle stglm_perm_handle;
+
 int32_t stglm_fit_class_lss(
     const double* x,
     const double* c,
@@ -46,6 +56,32 @@ int32_t stglm_fit_class_lss(
     double* out_betas,
     StglmDiag* out_diag
 );
+
+int32_t stglm_perm_prepare(
+    const double* x,
+    const double* c,
+    const double* y,
+    StglmDims dims,
+    StglmOptions opts,
+    stglm_perm_handle** out_handle
+);
+
+int32_t stglm_perm_fit(
+    const stglm_perm_handle* handle,
+    const int32_t* labels,
+    double* out_betas,
+    StglmDiag* out_diag
+);
+
+int32_t stglm_perm_fit_many(
+    const stglm_perm_handle* handle,
+    const int32_t* labelings,
+    size_t permutation_count,
+    double* out_betas,
+    StglmPermDiag* out_diags
+);
+
+void stglm_perm_free(stglm_perm_handle* handle);
 
 /* Canonical C ABI layout:
  *   X: T x p, column-major
@@ -59,6 +95,12 @@ int32_t stglm_fit_class_lss(
  * Canonical C input layout for C:
  * flatten one T-length column per (trial, basis) block
  * column index = trial * B + basis
+ *
+ * Prepared permutation API:
+ *   stglm_perm_prepare captures fixed X/C/Y state. dims.k is ignored.
+ *   stglm_perm_fit expects N labels from the prepared problem.
+ *   stglm_perm_fit_many expects labelings in row-major (permutation, trial)
+ *   order and writes one StglmPermDiag per permutation when out_diags != NULL.
  */
 
 #ifdef __cplusplus

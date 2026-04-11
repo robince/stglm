@@ -5,7 +5,13 @@ import unittest
 import numpy as np
 
 import stglm
-from stglm import FitDiagnostics, FitResult, ProblemDims
+from stglm import (
+    FitDiagnostics,
+    FitResult,
+    PermutationBatchResult,
+    PermutationFitDiagnostics,
+    ProblemDims,
+)
 
 from ._fixtures import direct_trialwise_ols, small_fixture
 
@@ -13,6 +19,7 @@ from ._fixtures import direct_trialwise_ols, small_fixture
 class ApiTests(unittest.TestCase):
     def test_import_exposes_public_api(self) -> None:
         self.assertTrue(callable(stglm.fit))
+        self.assertTrue(callable(stglm.prepare_permutation_fit))
         self.assertTrue(issubclass(stglm.StglmInputError, stglm.StglmError))
         self.assertTrue(issubclass(stglm.StglmSolverError, stglm.StglmError))
 
@@ -53,6 +60,83 @@ class ApiTests(unittest.TestCase):
         self.assertIsInstance(result.diagnostics.rank, int)
         self.assertIsInstance(result.diagnostics.rcond_estimate, float)
         self.assertGreater(result.diagnostics.rank, 0)
+
+    def test_prepared_fit_matches_one_shot_api(self) -> None:
+        x, c, labels, y = small_fixture(basis=2)
+
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        observed = prepared.fit(labels)
+        direct = stglm.fit(x, c, labels, y)
+
+        self.assertIsInstance(observed, FitResult)
+        np.testing.assert_allclose(observed.betas, direct.betas)
+        self.assertEqual(observed.diagnostics, direct.diagnostics)
+        self.assertEqual(observed.dims, direct.dims)
+
+    def test_prepared_batch_returns_stacked_betas_and_permutation_diagnostics(self) -> None:
+        x, c, labels, y = small_fixture(basis=2)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        labelings = np.array(
+            [
+                labels,
+                np.array([1, 0, 1, 0], dtype=np.int32),
+                np.array([0, 0, 1, 1], dtype=np.int32),
+            ],
+            dtype=np.int32,
+        )
+
+        batch = prepared.fit_many(labelings)
+
+        self.assertIsInstance(batch, PermutationBatchResult)
+        self.assertEqual(batch.betas.shape, (3, 2, 2, 4))
+        self.assertEqual(len(batch.diagnostics), 3)
+        self.assertIsInstance(batch.diagnostics[0], PermutationFitDiagnostics)
+        np.testing.assert_allclose(batch.betas[0], direct_trialwise_ols(x, c, labels, y))
+
+    def test_prepared_batch_keeps_going_after_relabel_local_failure(self) -> None:
+        x = np.ones((6, 1), dtype=np.float64, order="F")
+        c = np.zeros((4, 2, 6), dtype=np.float64, order="C")
+        # This handcrafted C tensor is chosen so ordinary two-class relabelings
+        # succeed, but the all-distinct labeling [0, 1, 2, 3] becomes locally
+        # rank-deficient in the relabeled setup. That permutation should report
+        # an error while the surrounding permutations still produce valid output.
+        c[0, 0, :] = [1.0, 0.1, 0.0, 0.0, 0.0, 0.0]
+        c[0, 1, :] = [0.0, 1.0, 0.2, 0.0, 0.0, 0.0]
+        c[1, 0, :] = [0.0, 0.0, 1.0, 0.1, 0.0, 0.0]
+        c[1, 1, :] = [0.0, 0.0, 0.0, 1.0, 0.2, 0.0]
+        c[2, 0, :] = [0.0, 0.0, 0.0, 0.0, 1.0, 0.1]
+        c[2, 1, :] = [0.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+        c[3, 0, :] = [0.5, 0.0, 0.1, 0.0, 0.0, 0.0]
+        c[3, 1, :] = [0.0, 0.5, 0.0, 0.1, 0.0, 0.0]
+        y = np.asfortranarray(np.arange(6, dtype=np.float64).reshape(6, 1) + 0.25)
+
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+        batch = prepared.fit_many(
+            np.array(
+                [
+                    [0, 1, 0, 1],
+                    [0, 1, 2, 3],
+                    [1, 0, 1, 0],
+                ],
+                dtype=np.int32,
+            )
+        )
+
+        self.assertIsNone(batch.diagnostics[0].error)
+        self.assertIsNotNone(batch.diagnostics[1].error)
+        self.assertIsNone(batch.diagnostics[2].error)
+        self.assertTrue(np.isnan(batch.betas[1]).all())
+
+    def test_prepared_batch_allows_zero_permutations(self) -> None:
+        x, c, labels, y = small_fixture(basis=2)
+        prepared = stglm.prepare_permutation_fit(x, c, y)
+
+        empty = np.empty((0, labels.shape[0]), dtype=np.int32)
+        batch = prepared.fit_many(empty)
+
+        self.assertIsInstance(batch, PermutationBatchResult)
+        self.assertEqual(batch.betas.shape, (0, 2, 2, 4))
+        self.assertEqual(len(batch.diagnostics), 0)
 
 
 if __name__ == "__main__":

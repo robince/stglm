@@ -4,8 +4,9 @@ use crate::apply::apply_workspace;
 use crate::error::StglmError;
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
 use crate::scalar::fit_scalar;
-use crate::setup::build_workspace;
+use crate::setup::build_workspace_for_problem;
 use crate::types::{FitOptions, FitOutput, ProblemDims};
+use crate::workspace::{ProblemData, WorkspaceProblem};
 
 pub fn fit_class_lss(
     x: &ColMajorMatrix,
@@ -16,10 +17,21 @@ pub fn fit_class_lss(
     opts: FitOptions,
 ) -> Result<FitOutput, StglmError> {
     let input = FitInputRef::new(x, c, labels, y, dims, opts)?;
+    let problem = ProblemData::new(input.x(), input.c())?;
+    fit_problem(&problem, input.labels(), input.y(), input.dims(), input.opts())
+}
+
+pub(crate) fn fit_problem<P: WorkspaceProblem>(
+    problem: &P,
+    labels: &[i32],
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    opts: FitOptions,
+) -> Result<FitOutput, StglmError> {
     if dims.b == 1 {
-        return fit_scalar(&input);
+        return fit_scalar(problem, labels, y, dims, opts);
     }
-    let workspace = build_workspace(&input)?;
+    let workspace = build_workspace_for_problem(problem, labels, dims, opts)?;
     apply_workspace(&workspace, y, dims, opts.voxel_chunk_size)
 }
 

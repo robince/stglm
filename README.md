@@ -141,6 +141,71 @@ Python normalization rules:
 - `copy="always"` always materializes normalized owned buffers
 - `copy="never"` rejects inputs that are not already in the required dtype and layout
 
+Dimension names:
+
+- `t`: time points
+- `p`: nuisance/shared regressors in `X`
+- `n`: trials
+- `b`: basis functions per trial
+- `v`: voxels
+- `k`: class count for one label vector, derived as `max(labels) + 1`
+
+Prepared permutation API:
+
+```python
+import stglm
+
+perm = stglm.prepare_permutation_fit(X, C, Y)
+observed = perm.fit(labels)
+null = perm.fit_many(labelings)
+```
+
+Prepared permutation shapes:
+
+- `labels`: `(n,)`
+- `labelings`: `(m, n)`
+- `observed.betas`: `(v, b, n)`
+- `null.betas`: `(m, v, b, n)`
+
+Prepared permutation diagnostics:
+
+- `perm.fit(labels)` returns the usual `FitResult`
+- `perm.fit_many(labelings)` returns `PermutationBatchResult`
+- batch diagnostics are per permutation, with fields:
+  - `invalid_trial_count`
+  - `rank`
+  - `rcond_estimate`
+  - `class_count`
+  - `error`
+
+Important batch nuance:
+
+- `k` can vary across relabelings, so batch results do not expose one shared `ProblemDims`
+- use each permutation diagnostic's `class_count` instead
+
+## Matlab Permutations
+
+Prepared permutation API:
+
+```matlab
+perm = stglm_prepare_permutation_fit(X, C, Y, struct());
+[betas_obs, diag_obs] = perm.fit(labels);
+[betas_null, diag_null] = perm.fit_many(labelings);
+delete(perm);
+```
+
+Matlab prepared permutation shapes:
+
+- `labels`: `N`-element `int32` vector
+- `labelings`: `N x M` `int32`, one relabeling per column
+- `betas_obs`: `(N, B, V)`
+- `betas_null`: `(N, B, V, M)`
+
+Matlab batch diagnostics:
+
+- `diag_null` is a `1 x M` struct array
+- each element includes `invalid_trial_count`, `rank`, `rcond_estimate`, `class_count`, and `status`
+
 Scalar example:
 
 ```python

@@ -4,13 +4,11 @@ use crate::setup::SetupWorkspace;
 use crate::types::{FitDiagnostics, FitOutput, ProblemDims};
 
 pub(crate) fn apply_workspace(
-    workspace: &SetupWorkspace<'_>,
+    workspace: &SetupWorkspace,
     y: &ColMajorMatrix,
     dims: ProblemDims,
     voxel_chunk_size: usize,
 ) -> Result<FitOutput, StglmError> {
-    debug_assert_eq!(dims, workspace.problem().dims());
-
     let mut betas = vec![f64::NAN; dims.n * dims.b * dims.v];
     for (chunk_index, y_chunk) in y.column_chunks(voxel_chunk_size).into_iter().enumerate() {
         let u_proj = workspace.u_flat().gemm(&y_chunk)?;

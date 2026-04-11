@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -28,3 +29,18 @@ class FitResult:
     betas: NDArray[np.float64]
     diagnostics: FitDiagnostics
     dims: ProblemDims
+
+
+@dataclass(frozen=True)
+class PermutationFitDiagnostics:
+    invalid_trial_count: int
+    rank: int
+    rcond_estimate: float
+    class_count: int
+    error: str | None
+
+
+@dataclass(frozen=True)
+class PermutationBatchResult:
+    betas: NDArray[np.float64]
+    diagnostics: Sequence[PermutationFitDiagnostics]
