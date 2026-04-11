@@ -1,0 +1,43 @@
+classdef StglmPreparedPermutationFit < handle
+    properties (Access = private)
+        handle_
+        meta_
+    end
+
+    methods
+        function obj = StglmPreparedPermutationFit(handle, meta)
+            obj.handle_ = handle;
+            obj.meta_ = meta;
+        end
+
+        function [betas, diag] = fit(obj, labels)
+            obj.requireLiveHandle();
+            [betas, diag] = stglm_perm_mex('fit', obj.handle_, obj.meta_, labels);
+        end
+
+        function [betas_batch, diag_batch] = fit_many(obj, labelings)
+            obj.requireLiveHandle();
+            [betas_batch, diag_batch] = stglm_perm_mex('fit_many', obj.handle_, obj.meta_, labelings);
+        end
+
+        function delete(obj)
+            if isempty(obj.handle_) || isequal(obj.handle_, uint64(0))
+                return;
+            end
+
+            try
+                stglm_perm_mex('free', obj.handle_);
+            catch
+            end
+            obj.handle_ = uint64(0);
+        end
+    end
+
+    methods (Access = private)
+        function requireLiveHandle(obj)
+            if isempty(obj.handle_) || isequal(obj.handle_, uint64(0))
+                error('StglmPreparedPermutationFit:deleted', 'Prepared permutation handle has already been released.');
+            end
+        end
+    end
+end

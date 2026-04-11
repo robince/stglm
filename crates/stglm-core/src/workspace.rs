@@ -1,46 +1,71 @@
 use crate::error::StglmError;
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
-use crate::types::ProblemDims;
+
+pub(crate) trait WorkspaceProblem {
+    fn x(&self) -> &ColMajorMatrix;
+    fn c(&self) -> &ColMajorTensor3;
+    fn c_flat(&self) -> &ColMajorMatrix;
+
+    fn class_sum_offset(&self) -> usize {
+        self.x().cols()
+    }
+}
 
 pub(crate) struct ProblemData<'a> {
     x: &'a ColMajorMatrix,
     c: &'a ColMajorTensor3,
     c_flat: ColMajorMatrix,
-    dims: ProblemDims,
 }
 
 impl<'a> ProblemData<'a> {
-    pub(crate) fn new(
-        x: &'a ColMajorMatrix,
-        c: &'a ColMajorTensor3,
-        dims: ProblemDims,
-    ) -> Result<Self, StglmError> {
+    pub(crate) fn new(x: &'a ColMajorMatrix, c: &'a ColMajorTensor3) -> Result<Self, StglmError> {
         Ok(Self {
             x,
             c,
             c_flat: flatten_trial_blocks(c)?,
-            dims,
         })
     }
+}
 
-    pub(crate) fn x(&self) -> &'a ColMajorMatrix {
+impl WorkspaceProblem for ProblemData<'_> {
+    fn x(&self) -> &ColMajorMatrix {
         self.x
     }
 
-    pub(crate) fn c(&self) -> &'a ColMajorTensor3 {
+    fn c(&self) -> &ColMajorTensor3 {
         self.c
     }
 
-    pub(crate) fn c_flat(&self) -> &ColMajorMatrix {
+    fn c_flat(&self) -> &ColMajorMatrix {
         &self.c_flat
     }
+}
 
-    pub(crate) fn dims(&self) -> ProblemDims {
-        self.dims
+#[derive(Debug)]
+pub(crate) struct PreparedProblemData {
+    x: ColMajorMatrix,
+    c: ColMajorTensor3,
+    c_flat: ColMajorMatrix,
+}
+
+impl PreparedProblemData {
+    pub(crate) fn new(x: ColMajorMatrix, c: ColMajorTensor3) -> Result<Self, StglmError> {
+        let c_flat = flatten_trial_blocks(&c)?;
+        Ok(Self { x, c, c_flat })
+    }
+}
+
+impl WorkspaceProblem for PreparedProblemData {
+    fn x(&self) -> &ColMajorMatrix {
+        &self.x
     }
 
-    pub(crate) fn class_sum_offset(&self) -> usize {
-        self.dims.p
+    fn c(&self) -> &ColMajorTensor3 {
+        &self.c
+    }
+
+    fn c_flat(&self) -> &ColMajorMatrix {
+        &self.c_flat
     }
 }
 
@@ -60,9 +85,8 @@ fn flatten_trial_blocks(c: &ColMajorTensor3) -> Result<ColMajorMatrix, StglmErro
 
 #[cfg(test)]
 mod tests {
-    use super::ProblemData;
+    use super::{ProblemData, WorkspaceProblem};
     use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
-    use crate::types::ProblemDims;
 
     #[test]
     fn problem_data_retains_flattened_trial_blocks() {
@@ -79,16 +103,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let dims = ProblemDims {
-            t: 3,
-            p: 1,
-            n: 2,
-            b: 2,
-            k: 2,
-            v: 1,
-        };
-
-        let problem = ProblemData::new(&x, &c, dims).unwrap();
+        let problem = ProblemData::new(&x, &c).unwrap();
 
         assert_eq!(problem.c_flat().rows(), 3);
         assert_eq!(problem.c_flat().cols(), 4);

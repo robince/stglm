@@ -125,6 +125,24 @@ pub fn trialwise_direct_ols(fixture: &Fixture) -> Vec<f64> {
     out
 }
 
+#[allow(dead_code)]
+pub fn dims_from_labels(fixture: &Fixture, labels: &[i32]) -> ProblemDims {
+    let k = labels
+        .iter()
+        .copied()
+        .max()
+        .map(|value| value as usize + 1)
+        .unwrap_or(0);
+    ProblemDims {
+        t: fixture.dims.t,
+        p: fixture.dims.p,
+        n: fixture.dims.n,
+        b: fixture.dims.b,
+        k,
+        v: fixture.dims.v,
+    }
+}
+
 /// Build OLS test fixtures with 4 trials and labels [0,1,0,1] so that every
 /// class has at least 2 members (no singleton-class degeneracy).
 fn fixture_with_basis(basis: usize) -> Fixture {

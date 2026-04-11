@@ -36,3 +36,22 @@ pub struct FitOutput {
     pub dims: ProblemDims,
     pub diagnostics: FitDiagnostics,
 }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermutationFitDiagnostics {
+    pub invalid_trial_count: usize,
+    pub rank: usize,
+    pub rcond_estimate: f64,
+    pub class_count: usize,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PermutationBatchOutput {
+    pub betas: Vec<f64>,
+    pub diagnostics: Vec<PermutationFitDiagnostics>,
+    pub permutation_count: usize,
+    pub trial_count: usize,
+    pub basis_count: usize,
+    pub voxel_count: usize,
+}

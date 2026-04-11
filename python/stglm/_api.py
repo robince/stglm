@@ -5,8 +5,18 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from ._native import StglmInputError, fit_normalized
-from ._types import FitDiagnostics, FitResult, ProblemDims
+from ._native import (
+    StglmInputError,
+    fit_normalized,
+    prepare_permutation_fit_normalized,
+)
+from ._types import (
+    FitDiagnostics,
+    FitResult,
+    PermutationBatchResult,
+    PermutationFitDiagnostics,
+    ProblemDims,
+)
 
 _VALID_COPY_POLICIES = {"if_needed", "always", "never"}
 _INT32_INFO = np.iinfo(np.int32)
@@ -85,6 +95,98 @@ def fit(
     dims = ProblemDims(*dims_fields)
     betas = np.reshape(np.asarray(betas_flat, dtype=np.float64), (dims.v, dims.b, dims.n), order="C")
     return FitResult(betas=betas, diagnostics=diagnostics, dims=dims)
+
+
+class PreparedPermutationFit:
+    def __init__(self, native: Any, trial_count: int) -> None:
+        self._native = native
+        self._trial_count = trial_count
+
+    def fit(self, labels: Any) -> FitResult:
+        labels_array = _normalize_labels(labels, copy_policy="if_needed")
+        if labels_array.shape[0] != self._trial_count:
+            raise StglmInputError(
+                f"labels.shape[0] must match the prepared trial count {self._trial_count}, got {labels_array.shape[0]}"
+            )
+
+        betas_flat, diagnostics_fields, dims_fields = self._native.fit(labels_array)
+        diagnostics = FitDiagnostics(*diagnostics_fields)
+        dims = ProblemDims(*dims_fields)
+        betas = np.reshape(np.asarray(betas_flat, dtype=np.float64), (dims.v, dims.b, dims.n), order="C")
+        return FitResult(betas=betas, diagnostics=diagnostics, dims=dims)
+
+    def fit_many(self, labelings: Any) -> PermutationBatchResult:
+        labelings_array = _normalize_labelings(labelings)
+        if labelings_array.shape[1] != self._trial_count:
+            raise StglmInputError(
+                f"labelings.shape[1] must match the prepared trial count {self._trial_count}, got {labelings_array.shape[1]}"
+            )
+
+        betas_flat, diagnostics_fields, shape_fields = self._native.fit_many(labelings_array)
+        permutation_count, voxel_count, basis_count, trial_count = shape_fields
+        betas = np.reshape(
+            np.asarray(betas_flat, dtype=np.float64),
+            (permutation_count, voxel_count, basis_count, trial_count),
+            order="C",
+        )
+        diagnostics = [
+            PermutationFitDiagnostics(*fields) for fields in diagnostics_fields
+        ]
+        return PermutationBatchResult(betas=betas, diagnostics=diagnostics)
+
+
+def prepare_permutation_fit(
+    X: Any,
+    C: Any,
+    Y: Any,
+    *,
+    rank_tol: Any = 1e-10,
+    voxel_chunk_size: Any = 256,
+    check_finite: Any = True,
+    copy: str = "if_needed",
+) -> PreparedPermutationFit:
+    copy_policy = _normalize_copy_policy(copy)
+    rank_tol_value = _normalize_rank_tol(rank_tol)
+    voxel_chunk_size_value = _normalize_voxel_chunk_size(voxel_chunk_size)
+    check_finite_value = _normalize_bool(check_finite, name="check_finite")
+
+    x = _normalize_float_matrix("X", X, order="F", copy_policy=copy_policy)
+    y = _normalize_float_matrix("Y", Y, order="F", copy_policy=copy_policy)
+    c = _normalize_c(C, copy_policy=copy_policy)
+
+    t, _ = x.shape
+    y_t, _ = y.shape
+    if y_t != t:
+        raise StglmInputError(
+            f"Y.shape[0] must match X.shape[0] (time axis): got {y_t} and {t}"
+        )
+
+    trial_count = int(c.shape[0])
+    if c.shape[-1] != t:
+        raise StglmInputError(
+            f"C.shape[-1] must match X.shape[0] (time axis): got {c.shape[-1]} and {t}"
+        )
+
+    basis_count = 1 if c.ndim == 2 else int(c.shape[1])
+    voxel_count = int(y.shape[1])
+    if min(t, x.shape[1], trial_count, basis_count, voxel_count) <= 0:
+        raise StglmInputError(
+            f"all derived dimensions must be positive, got t={t}, p={x.shape[1]}, n={trial_count}, b={basis_count}, v={voxel_count}"
+        )
+
+    if check_finite_value:
+        _check_finite("X", x)
+        _check_finite("C", c)
+        _check_finite("Y", y)
+
+    native = prepare_permutation_fit_normalized(
+        x,
+        c,
+        y,
+        rank_tol=rank_tol_value,
+        voxel_chunk_size=voxel_chunk_size_value,
+    )
+    return PreparedPermutationFit(native=native, trial_count=trial_count)
 
 
 def _normalize_copy_policy(copy: Any) -> str:
@@ -245,3 +347,19 @@ def _normalize_labels(value: Any, *, copy_policy: str) -> NDArray[np.int32]:
 def _check_finite(name: str, array: NDArray[np.generic]) -> None:
     if not np.isfinite(array).all():
         raise StglmInputError(f"{name} must contain only finite values")
+
+
+def _normalize_labelings(value: Any) -> NDArray[np.int32]:
+    array = np.asarray(value)
+    if array.ndim != 2:
+        raise StglmInputError(f"labelings must be 2-D, got ndim={array.ndim}")
+    if array.dtype.kind not in {"i", "u"}:
+        raise StglmInputError("labelings must use an integer dtype")
+    if array.size:
+        label_min = int(np.min(array))
+        label_max = int(np.max(array))
+        if label_min < 0:
+            raise StglmInputError("labelings must be non-negative")
+        if label_max > _INT32_INFO.max:
+            raise StglmInputError("labelings must fit in int32")
+    return np.ascontiguousarray(array, dtype=np.int32)

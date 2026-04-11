@@ -1,12 +1,11 @@
 use crate::error::StglmError;
-use crate::input::FitInputRef;
 use crate::linalg::{Decomposition, PivotedQr};
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
-use crate::types::FitDiagnostics;
-use crate::workspace::ProblemData;
+use crate::types::{FitDiagnostics, FitOptions, ProblemDims};
+use crate::workspace::WorkspaceProblem;
 
-pub(crate) struct SetupWorkspace<'a> {
-    problem: ProblemData<'a>,
+pub(crate) struct SetupWorkspace {
+    basis: usize,
     labels: Vec<usize>,
     u_flat: ColMajorMatrix,
     v_flat: ColMajorMatrix,
@@ -15,11 +14,7 @@ pub(crate) struct SetupWorkspace<'a> {
     diagnostics: FitDiagnostics,
 }
 
-impl<'a> SetupWorkspace<'a> {
-    pub(crate) fn problem(&self) -> &ProblemData<'a> {
-        &self.problem
-    }
-
+impl SetupWorkspace {
     pub(crate) fn class(&self, trial: usize) -> usize {
         self.labels[trial]
     }
@@ -33,8 +28,7 @@ impl<'a> SetupWorkspace<'a> {
     }
 
     pub(crate) fn r_block_slice(&self, trial: usize) -> &[f64] {
-        let basis = self.problem.dims().b;
-        let block_len = basis * basis;
+        let block_len = self.basis * self.basis;
         let offset = trial * block_len;
         &self.r_blocks[offset..offset + block_len]
     }
@@ -48,20 +42,22 @@ impl<'a> SetupWorkspace<'a> {
     }
 }
 
-pub(crate) fn build_workspace<'a>(
-    input: &'a FitInputRef<'a>,
-) -> Result<SetupWorkspace<'a>, StglmError> {
-    let problem = ProblemData::new(input.x(), input.c(), input.dims())?;
+pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
+    problem: &P,
+    labels: &[i32],
+    dims: ProblemDims,
+    opts: FitOptions,
+) -> Result<SetupWorkspace, StglmError> {
     debug_assert_eq!(problem.c().rows(), problem.c_flat().rows());
-    let active_class_blocks = active_class_blocks(input);
-    let s_flat = build_class_sums(input, &active_class_blocks);
+    let active_class_blocks = active_class_blocks(labels, dims.k);
+    let s_flat = build_class_sums(problem.c(), labels, dims, &active_class_blocks);
     let a = concat_x_and_s(problem.x(), &s_flat);
-    let qr = PivotedQr::factorize(&a, input.opts().rank_tol)?;
+    let qr = PivotedQr::factorize(&a, opts.rank_tol)?;
     let xc = qr.solve_many(problem.c_flat())?;
     let v_flat = problem.c_flat().subtract(&a.gemm(&xc)?)?;
     let u_active = qr.selected_solution_rows(problem.class_sum_offset(), s_flat.cols())?;
-    let u_flat = expand_class_solution_rows(input.dims(), &active_class_blocks, &u_active)?;
-    let (r_blocks, valid) = build_trial_corrections(input, &u_flat, &v_flat)?;
+    let u_flat = expand_class_solution_rows(dims, &active_class_blocks, &u_active)?;
+    let (r_blocks, valid) = build_trial_corrections(problem.c(), labels, dims, opts, &u_flat, &v_flat)?;
     let diagnostics = FitDiagnostics {
         invalid_trial_count: valid.iter().filter(|&&ok| !ok).count(),
         rank: qr.rank(),
@@ -69,8 +65,8 @@ pub(crate) fn build_workspace<'a>(
     };
 
     Ok(SetupWorkspace {
-        problem,
-        labels: input.labels().iter().map(|&label| label as usize).collect(),
+        basis: dims.b,
+        labels: labels.iter().map(|&label| label as usize).collect(),
         u_flat,
         v_flat,
         r_blocks,
@@ -79,10 +75,9 @@ pub(crate) fn build_workspace<'a>(
     })
 }
 
-fn active_class_blocks(input: &FitInputRef<'_>) -> Vec<Option<usize>> {
-    let dims = input.dims();
-    let mut present = vec![false; dims.k];
-    for &label in input.labels() {
+fn active_class_blocks(labels: &[i32], class_count: usize) -> Vec<Option<usize>> {
+    let mut present = vec![false; class_count];
+    for &label in labels {
         present[label as usize] = true;
     }
 
@@ -102,21 +97,19 @@ fn active_class_blocks(input: &FitInputRef<'_>) -> Vec<Option<usize>> {
 }
 
 fn build_class_sums(
-    input: &FitInputRef<'_>,
+    c: &ColMajorTensor3,
+    labels: &[i32],
+    dims: ProblemDims,
     active_class_blocks: &[Option<usize>],
 ) -> ColMajorMatrix {
-    let dims = input.dims();
     let active_class_count = active_class_blocks.iter().flatten().count();
     let mut s_flat = ColMajorMatrix::zeros(dims.t, active_class_count * dims.b)
         .expect("validated class-sum shape");
     for trial in 0..dims.n {
-        let class = input.labels()[trial] as usize;
+        let class = labels[trial] as usize;
         let active_block = active_class_blocks[class].expect("labeled classes are active");
         for basis in 0..dims.b {
-            s_flat.add_column_in_place(
-                active_block * dims.b + basis,
-                input.c().column(trial, basis),
-            );
+            s_flat.add_column_in_place(active_block * dims.b + basis, c.column(trial, basis));
         }
     }
     s_flat
@@ -172,18 +165,20 @@ fn concat_x_and_s(x: &ColMajorMatrix, s_flat: &ColMajorMatrix) -> ColMajorMatrix
 }
 
 fn build_trial_corrections(
-    input: &FitInputRef<'_>,
+    c: &ColMajorTensor3,
+    labels: &[i32],
+    dims: ProblemDims,
+    opts: FitOptions,
     u_flat: &ColMajorMatrix,
     v_flat: &ColMajorMatrix,
 ) -> Result<(Vec<f64>, Vec<bool>), StglmError> {
-    let dims = input.dims();
     let mut r_blocks = vec![0.0; dims.n * dims.b * dims.b];
     let mut valid = vec![false; dims.n];
 
     for (trial, valid_trial) in valid.iter_mut().enumerate() {
-        let class = input.labels()[trial] as usize;
+        let class = labels[trial] as usize;
         let u_class = u_flat.block(class * dims.b, dims.b);
-        let c_trial = trial_basis_matrix(input.c(), trial);
+        let c_trial = trial_basis_matrix(c, trial);
         let v_trial = v_flat.column_block(trial * dims.b, dims.b);
         let uc = u_class.gemm(&c_trial)?;
         // The spec defines G_i = C_i^T V_i, but V_i = Q C_i where Q is the
@@ -192,7 +187,7 @@ fn build_trial_corrections(
         // separately.
         let gram = v_trial.transpose_gemm(&v_trial)?;
 
-        if let Some(gram_inv) = invert_square(&gram, input.opts().rank_tol)? {
+        if let Some(gram_inv) = invert_square(&gram, opts.rank_tol)? {
             // The spec defines R_i = G_i^{-1}(I - M_i) and applies R_i^T P_i.
             // We store (I - M_i) G_i^{-1} instead and apply R * P directly,
             // which yields the same result: ((I-M) G^{-1}) P = R_spec^T P.
@@ -326,10 +321,10 @@ fn invert_square(
 
 #[cfg(test)]
 mod tests {
-    use super::build_workspace;
-    use crate::input::FitInputRef;
+    use super::build_workspace_for_problem;
     use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
     use crate::types::{FitOptions, ProblemDims};
+    use crate::workspace::ProblemData;
 
     #[test]
     fn workspace_exposes_shared_u_v_and_small_r_blocks() {
@@ -348,7 +343,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let y = ColMajorMatrix::from_vec(
+        let _y = ColMajorMatrix::from_vec(
             8,
             2,
             vec![
@@ -365,9 +360,10 @@ mod tests {
             k: 2,
             v: 2,
         };
-        let input = FitInputRef::new(&x, &c, &[0, 1, 0], &y, dims, FitOptions::default()).unwrap();
-
-        let workspace = build_workspace(&input).unwrap();
+        let problem = ProblemData::new(&x, &c).unwrap();
+        let workspace =
+            build_workspace_for_problem(&problem, &[0, 1, 0], dims, FitOptions::default())
+                .unwrap();
 
         assert_eq!(workspace.u_flat.rows(), dims.k * dims.b);
         assert_eq!(workspace.u_flat.cols(), dims.t);

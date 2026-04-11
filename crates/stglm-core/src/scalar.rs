@@ -1,23 +1,25 @@
 use crate::error::StglmError;
-use crate::input::FitInputRef;
-use crate::setup::build_workspace;
-use crate::types::FitOutput;
+use crate::matrix::ColMajorMatrix;
+use crate::setup::build_workspace_for_problem;
+use crate::types::{FitOptions, FitOutput, ProblemDims};
+use crate::workspace::WorkspaceProblem;
 
 /// Scalar (B=1) dispatch entry point. Currently delegates to the general block
 /// path — no B=1-specific optimization yet. This exists as a structural
 /// placeholder so that scalar-specific fast paths (e.g. scalar division instead
 /// of BxB matrix inversion) can be added without changing the dispatch layer.
-pub(crate) fn fit_scalar(input: &FitInputRef<'_>) -> Result<FitOutput, StglmError> {
+pub(crate) fn fit_scalar<P: WorkspaceProblem>(
+    problem: &P,
+    labels: &[i32],
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    opts: FitOptions,
+) -> Result<FitOutput, StglmError> {
     #[cfg(test)]
     test_hooks::record_scalar_dispatch();
 
-    let workspace = build_workspace(input)?;
-    crate::apply::apply_workspace(
-        &workspace,
-        input.y(),
-        input.dims(),
-        input.opts().voxel_chunk_size,
-    )
+    let workspace = build_workspace_for_problem(problem, labels, dims, opts)?;
+    crate::apply::apply_workspace(&workspace, y, dims, opts.voxel_chunk_size)
 }
 
 #[cfg(test)]

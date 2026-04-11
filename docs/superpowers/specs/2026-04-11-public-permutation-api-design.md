@@ -169,8 +169,17 @@ Recommended Python types:
 @dataclass(frozen=True)
 class PermutationBatchResult:
     betas: NDArray[np.float64]        # (m, v, b, n)
-    diagnostics: Sequence[FitDiagnostics]
-    dims: ProblemDims
+    diagnostics: Sequence[PermutationFitDiagnostics]
+```
+
+```python
+@dataclass(frozen=True)
+class PermutationFitDiagnostics:
+    invalid_trial_count: int
+    rank: int
+    rcond_estimate: float
+    class_count: int
+    error: str | None
 ```
 
 Recommended prepared object behavior:
@@ -291,8 +300,14 @@ Batch results should expose one diagnostics record per relabeling.
 
 Recommended batch diagnostics representation:
 
-- Python: sequence of `FitDiagnostics`
-- Matlab: `1 x M` struct array with fields matching current diagnostics
+- Python: sequence of `PermutationFitDiagnostics`
+- Matlab: `1 x M` struct array with current diagnostic fields plus `class_count` and `status`
+
+Batch results should not expose one shared `ProblemDims`, because `k` can vary across relabelings.
+Instead:
+
+- single-fit `perm.fit(labels)` returns the usual per-fit `dims`
+- batch-fit `perm.fit_many(labelings)` reports per-relabeling `class_count`
 
 This is preferable to reducing diagnostics across permutations because:
 
