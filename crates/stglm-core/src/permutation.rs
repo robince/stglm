@@ -17,15 +17,15 @@ pub struct PreparedPermutationProblem {
 
 impl PreparedPermutationProblem {
     pub fn new(
-        x: &ColMajorMatrix,
-        c: &ColMajorTensor3,
-        y: &ColMajorMatrix,
+        x: ColMajorMatrix,
+        c: ColMajorTensor3,
+        y: ColMajorMatrix,
         opts: FitOptions,
     ) -> Result<Self, StglmError> {
-        let fixed_dims = validate_fixed_problem_inputs(x, c, y, opts)?;
+        let fixed_dims = validate_fixed_problem_inputs(&x, &c, &y, opts)?;
         Ok(Self {
-            problem: PreparedProblemData::new(x.clone(), c.clone())?,
-            y: y.clone(),
+            problem: PreparedProblemData::new(x, c)?,
+            y,
             fixed_dims,
             opts,
         })

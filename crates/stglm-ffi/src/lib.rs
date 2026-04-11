@@ -326,8 +326,7 @@ fn perm_prepare_ffi(
         voxel_chunk_size: opts.voxel_chunk_size,
     };
 
-    let prepared =
-        PreparedPermutationProblem::new(&x, &c, &y, opts).map_err(map_core_error)?;
+    let prepared = PreparedPermutationProblem::new(x, c, y, opts).map_err(map_core_error)?;
     let handle = Box::new(StglmPermHandle {
         trial_count: prepared.trial_count(),
         basis_count: prepared.basis_count(),
@@ -402,7 +401,6 @@ fn perm_fit_many_ffi(
     }
 
     let out_betas_slice = unsafe { as_mut_slice(out_betas, out_len) };
-    out_betas_slice.fill(f64::NAN);
 
     for permutation_index in 0..permutation_count {
         let labels_start = permutation_index * handle.trial_count;
@@ -430,13 +428,16 @@ fn perm_fit_many_ffi(
                     status: STGLM_STATUS_OK,
                 }
             }
-            Err(err) => StglmPermDiag {
-                invalid_trial_count: 0,
-                rank: 0,
-                rcond_estimate: f64::NAN,
-                class_count,
-                status: map_core_error(err),
-            },
+            Err(err) => {
+                out_betas_slice[beta_start..beta_end].fill(f64::NAN);
+                StglmPermDiag {
+                    invalid_trial_count: 0,
+                    rank: 0,
+                    rcond_estimate: f64::NAN,
+                    class_count,
+                    status: map_core_error(err),
+                }
+            }
         };
 
         if !out_diags.is_null() {

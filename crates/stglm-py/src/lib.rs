@@ -203,7 +203,7 @@ fn prepare_problem_from_slices(
     let c = ColMajorTensor3::from_vec(c_t, n, b, c_data)?;
     let y = ColMajorMatrix::from_vec(y_t, v, y_data)?;
 
-    NativePreparedPermutationProblem::new(&x, &c, &y, opts)
+    NativePreparedPermutationProblem::new(x, c, y, opts)
 }
 
 #[pymethods]
@@ -392,8 +392,7 @@ fn extract_contiguous_labelings<'py>(array: &PyReadonlyArray2<'py, i32>) -> PyRe
     if view.shape()[0] == 0 || view.shape()[1] == 0 {
         return Err(StglmInputError::new_err("labelings must not be empty"));
     }
-    let strides = view.strides();
-    if strides[1] != 1 || strides[0] != view.shape()[1] as isize {
+    if !array.is_c_contiguous() {
         return Err(StglmInputError::new_err(
             "labelings must be C-contiguous before entering Rust",
         ));

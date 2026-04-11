@@ -96,6 +96,10 @@ class ApiTests(unittest.TestCase):
     def test_prepared_batch_keeps_going_after_relabel_local_failure(self) -> None:
         x = np.ones((6, 1), dtype=np.float64, order="F")
         c = np.zeros((4, 2, 6), dtype=np.float64, order="C")
+        # This handcrafted C tensor is chosen so ordinary two-class relabelings
+        # succeed, but the all-distinct labeling [0, 1, 2, 3] becomes locally
+        # rank-deficient in the relabeled setup. That permutation should report
+        # an error while the surrounding permutations still produce valid output.
         c[0, 0, :] = [1.0, 0.1, 0.0, 0.0, 0.0, 0.0]
         c[0, 1, :] = [0.0, 1.0, 0.2, 0.0, 0.0, 0.0]
         c[1, 0, :] = [0.0, 0.0, 1.0, 0.1, 0.0, 0.0]
