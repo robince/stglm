@@ -20,6 +20,12 @@ Build the Matlab MEX wrapper:
 /Applications/MATLAB_R2024b.app/bin/matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
 ```
 
+On Windows (PowerShell):
+
+```powershell
+matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
+```
+
 Run the Matlab smoke test:
 
 ```bash
