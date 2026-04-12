@@ -1,6 +1,7 @@
 use crate::error::StglmError;
 use crate::linalg::{Decomposition, PivotedQr};
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::scratch::SetupScratch;
 use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, ProblemDims};
 use crate::workspace::WorkspaceProblem;
@@ -15,31 +16,78 @@ pub(crate) struct SetupWorkspace {
     diagnostics: FitDiagnostics,
 }
 
-impl SetupWorkspace {
-    pub(crate) fn class(&self, trial: usize) -> usize {
+pub(crate) struct SetupWorkspaceRef<'a> {
+    basis: usize,
+    labels: &'a [usize],
+    u_flat: &'a ColMajorMatrix,
+    v_flat: &'a ColMajorMatrix,
+    r_blocks: &'a [f64],
+    valid: &'a [bool],
+    diagnostics: FitDiagnostics,
+}
+
+pub(crate) trait WorkspaceAccess {
+    fn class(&self, trial: usize) -> usize;
+    fn u_flat(&self) -> &ColMajorMatrix;
+    fn v_flat(&self) -> &ColMajorMatrix;
+    fn r_block_slice(&self, trial: usize) -> &[f64];
+    fn diagnostics(&self) -> &FitDiagnostics;
+    fn valid(&self) -> &[bool];
+}
+
+impl WorkspaceAccess for SetupWorkspace {
+    fn class(&self, trial: usize) -> usize {
         self.labels[trial]
     }
 
-    pub(crate) fn u_flat(&self) -> &ColMajorMatrix {
+    fn u_flat(&self) -> &ColMajorMatrix {
         &self.u_flat
     }
 
-    pub(crate) fn v_flat(&self) -> &ColMajorMatrix {
+    fn v_flat(&self) -> &ColMajorMatrix {
         &self.v_flat
     }
 
-    pub(crate) fn r_block_slice(&self, trial: usize) -> &[f64] {
+    fn r_block_slice(&self, trial: usize) -> &[f64] {
         let block_len = self.basis * self.basis;
         let offset = trial * block_len;
         &self.r_blocks[offset..offset + block_len]
     }
 
-    pub(crate) fn diagnostics(&self) -> &FitDiagnostics {
+    fn diagnostics(&self) -> &FitDiagnostics {
         &self.diagnostics
     }
 
-    pub(crate) fn valid(&self) -> &[bool] {
+    fn valid(&self) -> &[bool] {
         &self.valid
+    }
+}
+
+impl WorkspaceAccess for SetupWorkspaceRef<'_> {
+    fn class(&self, trial: usize) -> usize {
+        self.labels[trial]
+    }
+
+    fn u_flat(&self) -> &ColMajorMatrix {
+        self.u_flat
+    }
+
+    fn v_flat(&self) -> &ColMajorMatrix {
+        self.v_flat
+    }
+
+    fn r_block_slice(&self, trial: usize) -> &[f64] {
+        let block_len = self.basis * self.basis;
+        let offset = trial * block_len;
+        &self.r_blocks[offset..offset + block_len]
+    }
+
+    fn diagnostics(&self) -> &FitDiagnostics {
+        &self.diagnostics
+    }
+
+    fn valid(&self) -> &[bool] {
+        self.valid
     }
 }
 
@@ -50,13 +98,25 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     opts: FitOptions,
 ) -> Result<SetupWorkspace, StglmError> {
     debug_assert_eq!(problem.c().rows(), problem.c_flat().rows());
-    stglm_debug!("build_workspace ENTRY  T={} N={} B={} K={} P={}", dims.t, dims.n, dims.b, dims.k, dims.p);
+    stglm_debug!(
+        "build_workspace ENTRY  T={} N={} B={} K={} P={}",
+        dims.t,
+        dims.n,
+        dims.b,
+        dims.k,
+        dims.p
+    );
 
     let class_sum_timer = TimingGuard::start();
     stglm_debug!("  step 1/5: build_class_sums...");
     let active_class_blocks = active_class_blocks(labels, dims.k);
-    let s_flat = build_class_sums(problem.c(), labels, dims, &active_class_blocks);
-    stglm_debug!("  step 1/5: build_class_sums DONE  S_flat={}x{}", s_flat.rows(), s_flat.cols());
+    let mut s_flat = ColMajorMatrix::zeros(0, 0)?;
+    build_class_sums_into(problem.c(), labels, dims, &active_class_blocks, &mut s_flat)?;
+    stglm_debug!(
+        "  step 1/5: build_class_sums DONE  S_flat={}x{}",
+        s_flat.rows(),
+        s_flat.cols()
+    );
     if timing_enabled() {
         class_sum_timer.log(
             "setup.class_sums",
@@ -66,11 +126,16 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
 
     let qr_timer = TimingGuard::start();
     stglm_debug!("  step 2/5: QR factorize...");
-    let a = concat_x_and_s(problem.x(), &s_flat);
+    let mut a = ColMajorMatrix::zeros(0, 0)?;
+    concat_x_and_s_into(problem.x(), &s_flat, &mut a)?;
     stglm_debug!("    A=[X|S] = {}x{}", a.rows(), a.cols());
     stglm_debug!("    calling dgeqp3...");
     let qr = PivotedQr::factorize(&a, opts.rank_tol)?;
-    stglm_debug!("  step 2/5: QR DONE  rank={} rcond={:.3e}", qr.rank(), qr.rcond_estimate());
+    stglm_debug!(
+        "  step 2/5: QR DONE  rank={} rcond={:.3e}",
+        qr.rank(),
+        qr.rcond_estimate()
+    );
     if timing_enabled() {
         qr_timer.log(
             "setup.qr_factorize",
@@ -80,15 +145,31 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
 
     let residual_timer = TimingGuard::start();
     stglm_debug!("  step 3/5: residualize C...");
-    stglm_debug!("    qr.solve_many(C_flat {}x{})...", problem.c_flat().rows(), problem.c_flat().cols());
+    stglm_debug!(
+        "    qr.solve_many(C_flat {}x{})...",
+        problem.c_flat().rows(),
+        problem.c_flat().cols()
+    );
     let xc = qr.solve_many(problem.c_flat())?;
     stglm_debug!("    solve_many DONE  xc={}x{}", xc.rows(), xc.cols());
-    stglm_debug!("    A.gemm(xc): A={}x{} * xc={}x{}...", a.rows(), a.cols(), xc.rows(), xc.cols());
-    let fitted = a.gemm(&xc)?;
-    stglm_debug!("    gemm DONE  fitted={}x{}", fitted.rows(), fitted.cols());
-    stglm_debug!("    subtract...");
-    let v_flat = problem.c_flat().subtract(&fitted)?;
-    stglm_debug!("  step 3/5: residualize DONE  V_flat={}x{}", v_flat.rows(), v_flat.cols());
+    stglm_debug!(
+        "    A.gemm(xc): A={}x{} * xc={}x{}...",
+        a.rows(),
+        a.cols(),
+        xc.rows(),
+        xc.cols()
+    );
+    let mut v_flat = ColMajorMatrix::zeros(0, 0)?;
+    v_flat.reset(problem.c_flat().rows(), problem.c_flat().cols())?;
+    a.gemm_into(&xc, &mut v_flat)?;
+    stglm_debug!("    gemm DONE  fitted={}x{}", v_flat.rows(), v_flat.cols());
+    stglm_debug!("    subtract in place...");
+    v_flat.subtract_from_in_place(problem.c_flat())?;
+    stglm_debug!(
+        "  step 3/5: residualize DONE  V_flat={}x{}",
+        v_flat.rows(),
+        v_flat.cols()
+    );
     if timing_enabled() {
         residual_timer.log(
             "setup.residualize_c",
@@ -101,11 +182,20 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     }
 
     let u_timer = TimingGuard::start();
-    stglm_debug!("  step 4/5: selected_solution_rows offset={} count={}...", problem.class_sum_offset(), s_flat.cols());
+    stglm_debug!(
+        "  step 4/5: selected_solution_rows offset={} count={}...",
+        problem.class_sum_offset(),
+        s_flat.cols()
+    );
     let u_active = qr.selected_solution_rows(problem.class_sum_offset(), s_flat.cols())?;
     stglm_debug!("    u_active={}x{}", u_active.rows(), u_active.cols());
-    let u_flat = expand_class_solution_rows(dims, &active_class_blocks, &u_active)?;
-    stglm_debug!("  step 4/5: u_rows DONE  u_flat={}x{}", u_flat.rows(), u_flat.cols());
+    let mut u_flat = ColMajorMatrix::zeros(0, 0)?;
+    expand_class_solution_rows_into(dims, &active_class_blocks, &u_active, &mut u_flat)?;
+    stglm_debug!(
+        "  step 4/5: u_rows DONE  u_flat={}x{}",
+        u_flat.rows(),
+        u_flat.cols()
+    );
     if timing_enabled() {
         u_timer.log(
             "setup.u_rows",
@@ -115,9 +205,23 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
 
     let correction_timer = TimingGuard::start();
     stglm_debug!("  step 5/5: build_trial_corrections N={}...", dims.n);
-    let (r_blocks, valid) =
-        build_trial_corrections(problem.c(), labels, dims, opts, &u_flat, &v_flat)?;
-    stglm_debug!("  step 5/5: corrections DONE  valid={}/{}", valid.iter().filter(|&&ok| ok).count(), dims.n);
+    let mut r_blocks = Vec::new();
+    let mut valid = Vec::new();
+    build_trial_corrections_into(
+        problem.c(),
+        labels,
+        dims,
+        opts,
+        &u_flat,
+        &v_flat,
+        &mut r_blocks,
+        &mut valid,
+    )?;
+    stglm_debug!(
+        "  step 5/5: corrections DONE  valid={}/{}",
+        valid.iter().filter(|&&ok| ok).count(),
+        dims.n
+    );
     if timing_enabled() {
         correction_timer.log(
             "setup.trial_corrections",
@@ -129,14 +233,187 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
         rank: qr.rank(),
         rcond_estimate: qr.rcond_estimate(),
     };
+    let mut labels_usize = Vec::with_capacity(labels.len());
+    labels_to_usize(labels, &mut labels_usize);
 
     Ok(SetupWorkspace {
         basis: dims.b,
-        labels: labels.iter().map(|&label| label as usize).collect(),
+        labels: labels_usize,
         u_flat,
         v_flat,
         r_blocks,
         valid,
+        diagnostics,
+    })
+}
+
+pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
+    problem: &P,
+    labels: &[i32],
+    dims: ProblemDims,
+    opts: FitOptions,
+    scratch: &'a mut SetupScratch,
+) -> Result<SetupWorkspaceRef<'a>, StglmError> {
+    debug_assert_eq!(problem.c().rows(), problem.c_flat().rows());
+    stglm_debug!(
+        "build_workspace ENTRY  T={} N={} B={} K={} P={}",
+        dims.t,
+        dims.n,
+        dims.b,
+        dims.k,
+        dims.p
+    );
+
+    let class_sum_timer = TimingGuard::start();
+    stglm_debug!("  step 1/5: build_class_sums...");
+    let active_class_blocks = active_class_blocks(labels, dims.k);
+    build_class_sums_into(
+        problem.c(),
+        labels,
+        dims,
+        &active_class_blocks,
+        &mut scratch.s_flat,
+    )?;
+    stglm_debug!(
+        "  step 1/5: build_class_sums DONE  S_flat={}x{}",
+        scratch.s_flat.rows(),
+        scratch.s_flat.cols()
+    );
+    if timing_enabled() {
+        class_sum_timer.log(
+            "setup.class_sums",
+            format!("active_classes={}", scratch.s_flat.cols()),
+        );
+    }
+
+    let qr_timer = TimingGuard::start();
+    stglm_debug!("  step 2/5: QR factorize...");
+    concat_x_and_s_into(problem.x(), &scratch.s_flat, &mut scratch.a)?;
+    stglm_debug!("    A=[X|S] = {}x{}", scratch.a.rows(), scratch.a.cols());
+    stglm_debug!("    calling dgeqp3...");
+    let qr = PivotedQr::factorize(&scratch.a, opts.rank_tol)?;
+    stglm_debug!(
+        "  step 2/5: QR DONE  rank={} rcond={:.3e}",
+        qr.rank(),
+        qr.rcond_estimate()
+    );
+    if timing_enabled() {
+        qr_timer.log(
+            "setup.qr_factorize",
+            format!(
+                "A={}x{} rank={}",
+                scratch.a.rows(),
+                scratch.a.cols(),
+                qr.rank()
+            ),
+        );
+    }
+
+    let residual_timer = TimingGuard::start();
+    stglm_debug!("  step 3/5: residualize C...");
+    stglm_debug!(
+        "    qr.solve_many(C_flat {}x{})...",
+        problem.c_flat().rows(),
+        problem.c_flat().cols()
+    );
+    let xc = qr.solve_many(problem.c_flat())?;
+    stglm_debug!("    solve_many DONE  xc={}x{}", xc.rows(), xc.cols());
+    stglm_debug!(
+        "    A.gemm(xc): A={}x{} * xc={}x{}...",
+        scratch.a.rows(),
+        scratch.a.cols(),
+        xc.rows(),
+        xc.cols()
+    );
+    scratch
+        .v_flat
+        .reset(problem.c_flat().rows(), problem.c_flat().cols())?;
+    scratch.a.gemm_into(&xc, &mut scratch.v_flat)?;
+    stglm_debug!(
+        "    gemm DONE  fitted={}x{}",
+        scratch.v_flat.rows(),
+        scratch.v_flat.cols()
+    );
+    stglm_debug!("    subtract in place...");
+    scratch.v_flat.subtract_from_in_place(problem.c_flat())?;
+    stglm_debug!(
+        "  step 3/5: residualize DONE  V_flat={}x{}",
+        scratch.v_flat.rows(),
+        scratch.v_flat.cols()
+    );
+    if timing_enabled() {
+        residual_timer.log(
+            "setup.residualize_c",
+            format!(
+                "C_flat={}x{}",
+                problem.c_flat().rows(),
+                problem.c_flat().cols()
+            ),
+        );
+    }
+
+    let u_timer = TimingGuard::start();
+    stglm_debug!(
+        "  step 4/5: selected_solution_rows offset={} count={}...",
+        problem.class_sum_offset(),
+        scratch.s_flat.cols()
+    );
+    let u_active = qr.selected_solution_rows(problem.class_sum_offset(), scratch.s_flat.cols())?;
+    stglm_debug!("    u_active={}x{}", u_active.rows(), u_active.cols());
+    expand_class_solution_rows_into(dims, &active_class_blocks, &u_active, &mut scratch.u_flat)?;
+    stglm_debug!(
+        "  step 4/5: u_rows DONE  u_flat={}x{}",
+        scratch.u_flat.rows(),
+        scratch.u_flat.cols()
+    );
+    if timing_enabled() {
+        u_timer.log(
+            "setup.u_rows",
+            format!("u_flat={}x{}", scratch.u_flat.rows(), scratch.u_flat.cols()),
+        );
+    }
+
+    let correction_timer = TimingGuard::start();
+    stglm_debug!("  step 5/5: build_trial_corrections N={}...", dims.n);
+    build_trial_corrections_into(
+        problem.c(),
+        labels,
+        dims,
+        opts,
+        &scratch.u_flat,
+        &scratch.v_flat,
+        &mut scratch.r_blocks,
+        &mut scratch.valid,
+    )?;
+    stglm_debug!(
+        "  step 5/5: corrections DONE  valid={}/{}",
+        scratch.valid.iter().filter(|&&ok| ok).count(),
+        dims.n
+    );
+    if timing_enabled() {
+        correction_timer.log(
+            "setup.trial_corrections",
+            format!(
+                "valid_trials={}",
+                scratch.valid.iter().filter(|&&ok| ok).count()
+            ),
+        );
+    }
+
+    labels_to_usize(labels, &mut scratch.labels);
+    let diagnostics = FitDiagnostics {
+        invalid_trial_count: scratch.valid.iter().filter(|&&ok| !ok).count(),
+        rank: qr.rank(),
+        rcond_estimate: qr.rcond_estimate(),
+    };
+
+    Ok(SetupWorkspaceRef {
+        basis: dims.b,
+        labels: &scratch.labels,
+        u_flat: &scratch.u_flat,
+        v_flat: &scratch.v_flat,
+        r_blocks: &scratch.r_blocks,
+        valid: &scratch.valid,
         diagnostics,
     })
 }
@@ -162,31 +439,32 @@ fn active_class_blocks(labels: &[i32], class_count: usize) -> Vec<Option<usize>>
         .collect()
 }
 
-fn build_class_sums(
+fn build_class_sums_into(
     c: &ColMajorTensor3,
     labels: &[i32],
     dims: ProblemDims,
     active_class_blocks: &[Option<usize>],
-) -> ColMajorMatrix {
+    out: &mut ColMajorMatrix,
+) -> Result<(), StglmError> {
     let active_class_count = active_class_blocks.iter().flatten().count();
-    let mut s_flat = ColMajorMatrix::zeros(dims.t, active_class_count * dims.b)
-        .expect("validated class-sum shape");
+    out.reset(dims.t, active_class_count * dims.b)?;
     for trial in 0..dims.n {
         let class = labels[trial] as usize;
         let active_block = active_class_blocks[class].expect("labeled classes are active");
         for basis in 0..dims.b {
-            s_flat.add_column_in_place(active_block * dims.b + basis, c.column(trial, basis));
+            out.add_column_in_place(active_block * dims.b + basis, c.column(trial, basis));
         }
     }
-    s_flat
+    Ok(())
 }
 
-fn expand_class_solution_rows(
+fn expand_class_solution_rows_into(
     dims: crate::types::ProblemDims,
     active_class_blocks: &[Option<usize>],
     u_active: &ColMajorMatrix,
-) -> Result<ColMajorMatrix, StglmError> {
-    let mut u_flat = ColMajorMatrix::zeros(dims.k * dims.b, u_active.cols())?;
+    u_flat: &mut ColMajorMatrix,
+) -> Result<(), StglmError> {
+    u_flat.reset(dims.k * dims.b, u_active.cols())?;
 
     // Empty classes stay zeroed; active classes are copied back into their original slots.
     for (class, active_block) in active_class_blocks.iter().enumerate() {
@@ -205,15 +483,18 @@ fn expand_class_solution_rows(
         }
     }
 
-    Ok(u_flat)
+    Ok(())
 }
 
-fn concat_x_and_s(x: &ColMajorMatrix, s_flat: &ColMajorMatrix) -> ColMajorMatrix {
+fn concat_x_and_s_into(
+    x: &ColMajorMatrix,
+    s_flat: &ColMajorMatrix,
+    out: &mut ColMajorMatrix,
+) -> Result<(), StglmError> {
     assert_eq!(x.rows(), s_flat.rows());
 
     let rows = x.rows();
-    let mut out = ColMajorMatrix::zeros(rows, x.cols() + s_flat.cols())
-        .expect("validated concatenated design shape");
+    out.reset(rows, x.cols() + s_flat.cols())?;
     for col in 0..x.cols() {
         let src_offset = col * rows;
         let dst_offset = col * rows;
@@ -227,28 +508,38 @@ fn concat_x_and_s(x: &ColMajorMatrix, s_flat: &ColMajorMatrix) -> ColMajorMatrix
         out.as_mut_slice()[dst_offset..dst_offset + rows]
             .copy_from_slice(&s_flat.as_slice()[src_offset..src_offset + rows]);
     }
-    out
+    Ok(())
 }
 
-fn build_trial_corrections(
+fn build_trial_corrections_into(
     c: &ColMajorTensor3,
     labels: &[i32],
     dims: ProblemDims,
     opts: FitOptions,
     u_flat: &ColMajorMatrix,
     v_flat: &ColMajorMatrix,
-) -> Result<(Vec<f64>, Vec<bool>), StglmError> {
-    let mut r_blocks = vec![0.0; dims.n * dims.b * dims.b];
-    let mut valid = vec![false; dims.n];
+    r_blocks: &mut Vec<f64>,
+    valid: &mut Vec<bool>,
+) -> Result<(), StglmError> {
+    r_blocks.resize(dims.n * dims.b * dims.b, 0.0);
+    r_blocks.fill(0.0);
+    valid.resize(dims.n, false);
+    valid.fill(false);
+
+    if dims.b == 1 {
+        return build_trial_corrections_scalar(
+            c, labels, dims, opts, u_flat, v_flat, r_blocks, valid,
+        );
+    }
 
     for (trial, valid_trial) in valid.iter_mut().enumerate() {
         if trial % 50 == 0 {
             stglm_debug!("    trial_corrections: trial {}/{}", trial, dims.n);
         }
         let class = labels[trial] as usize;
-        let u_class = u_flat.block(class * dims.b, dims.b);
-        let c_trial = trial_basis_matrix(c, trial);
-        let v_trial = v_flat.column_block(trial * dims.b, dims.b);
+        let u_class = u_flat.block_view(class * dims.b, dims.b);
+        let c_trial = c.trial_view(trial);
+        let v_trial = v_flat.column_block_view(trial * dims.b, dims.b);
         let uc = u_class.gemm(&c_trial)?;
         // The spec defines G_i = C_i^T V_i, but V_i = Q C_i where Q is the
         // symmetric idempotent projector, so V_i^T V_i = C_i^T Q^T Q C_i
@@ -269,18 +560,77 @@ fn build_trial_corrections(
     }
     stglm_debug!("    trial_corrections: all {} trials done", dims.n);
 
-    Ok((r_blocks, valid))
+    Ok(())
 }
 
-fn trial_basis_matrix(c: &ColMajorTensor3, trial: usize) -> ColMajorMatrix {
-    let rows = c.rows();
-    let mut out =
-        ColMajorMatrix::zeros(rows, c.basis()).expect("validated trial basis matrix shape");
-    for basis in 0..c.basis() {
-        let dst_offset = basis * rows;
-        out.as_mut_slice()[dst_offset..dst_offset + rows].copy_from_slice(c.column(trial, basis));
+fn build_trial_corrections_scalar(
+    c: &ColMajorTensor3,
+    labels: &[i32],
+    dims: ProblemDims,
+    opts: FitOptions,
+    u_flat: &ColMajorMatrix,
+    v_flat: &ColMajorMatrix,
+    r_blocks: &mut [f64],
+    valid: &mut [bool],
+) -> Result<(), StglmError> {
+    for (trial, valid_trial) in valid.iter_mut().enumerate() {
+        if trial % 50 == 0 {
+            stglm_debug!("    trial_corrections(B=1): trial {}/{}", trial, dims.n);
+        }
+
+        let class = labels[trial] as usize;
+        let u_class = u_flat.block_view(class, 1);
+        let c_trial = c.trial_view(trial);
+        let v_trial = v_flat.column_block_view(trial, 1);
+        let gram = dot_column_self(&v_trial);
+        if !scalar_inverse_is_valid(gram, opts.rank_tol) {
+            continue;
+        }
+
+        let uc = dot_row_col(&u_class, &c_trial);
+        r_blocks[trial] = (1.0 - uc) / gram;
+        *valid_trial = true;
     }
-    out
+    stglm_debug!("    trial_corrections(B=1): all {} trials done", dims.n);
+    Ok(())
+}
+
+fn labels_to_usize(labels: &[i32], out: &mut Vec<usize>) {
+    out.clear();
+    out.reserve(labels.len().saturating_sub(out.capacity()));
+    out.extend(labels.iter().map(|&label| label as usize));
+}
+
+fn dot_row_col(
+    row_matrix: &crate::matrix::ColMajorMatrixRef<'_>,
+    col_matrix: &crate::matrix::ColMajorMatrixRef<'_>,
+) -> f64 {
+    debug_assert_eq!(row_matrix.rows(), 1);
+    debug_assert_eq!(col_matrix.cols(), 1);
+    debug_assert_eq!(row_matrix.cols(), col_matrix.rows());
+
+    let mut acc = 0.0;
+    for idx in 0..col_matrix.rows() {
+        acc += row_matrix.value(0, idx) * col_matrix.value(idx, 0);
+    }
+    acc
+}
+
+fn dot_column_self(column_matrix: &crate::matrix::ColMajorMatrixRef<'_>) -> f64 {
+    debug_assert_eq!(column_matrix.cols(), 1);
+
+    let mut acc = 0.0;
+    for idx in 0..column_matrix.rows() {
+        let value = column_matrix.value(idx, 0);
+        acc += value * value;
+    }
+    acc
+}
+
+fn scalar_inverse_is_valid(value: f64, rank_tol: f64) -> bool {
+    let scale = value.abs().max(1.0);
+    let pivot_floor = (rank_tol * scale).max(f64::EPSILON);
+    value.abs() > pivot_floor
 }
 
 fn identity_minus(matrix: &ColMajorMatrix) -> ColMajorMatrix {

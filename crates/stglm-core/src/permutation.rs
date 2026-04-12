@@ -6,10 +6,11 @@ use rayon::prelude::*;
 use rayon::ThreadPoolBuilder;
 
 use crate::error::StglmError;
-use crate::fit::fit_problem_into;
+use crate::fit::fit_problem_into_with_scratch;
 use crate::input::{derive_class_count, validate_fixed_problem_inputs, FixedProblemDims};
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
 use crate::npy::NpyWriter;
+use crate::scratch::FitScratch;
 use crate::types::{
     FitOptions, PermutationBatchOptions, PermutationBatchOutput, PermutationFitDiagnostics,
     PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
@@ -32,6 +33,7 @@ pub struct PreparedPermutationProblem {
     y: ColMajorMatrix,
     fixed_dims: FixedProblemDims,
     opts: FitOptions,
+    scratch: Mutex<FitScratch>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,14 +103,26 @@ impl PreparedPermutationProblem {
             y,
             fixed_dims,
             opts,
+            scratch: Mutex::new(FitScratch::default()),
         })
     }
 
     pub fn fit(&self, labels: &[i32]) -> Result<crate::types::FitOutput, StglmError> {
         let dims = crate::input::derive_problem_dims(self.fixed_dims, labels)?;
         let mut betas = vec![f64::NAN; self.single_beta_len()?];
-        let diagnostics =
-            fit_problem_into(&self.problem, labels, &self.y, dims, self.opts, &mut betas)?;
+        let mut scratch = self.scratch.lock().map_err(|_| StglmError::InvalidOption {
+            name: "prepared_permutation_problem",
+            reason: "scratch workspace mutex is poisoned".to_string(),
+        })?;
+        let diagnostics = fit_problem_into_with_scratch(
+            &self.problem,
+            labels,
+            &self.y,
+            dims,
+            self.opts,
+            &mut scratch,
+            &mut betas,
+        )?;
         Ok(crate::types::FitOutput {
             betas,
             dims,
@@ -299,6 +313,7 @@ impl PreparedPermutationProblem {
         beta_chunk: &mut [f64],
         diag_chunk: &mut [PermutationFitDiagnostics],
     ) {
+        let mut scratch = FitScratch::default();
         for (local_index, diag_slot) in diag_chunk.iter_mut().enumerate() {
             let permutation_index = start + local_index;
             if permutation_index >= batch.permutation_count {
@@ -310,6 +325,7 @@ impl PreparedPermutationProblem {
             *diag_slot = self.fit_one(
                 batch.labels(permutation_index),
                 batch.class_counts[permutation_index],
+                &mut scratch,
                 beta_out,
             );
         }
@@ -319,6 +335,7 @@ impl PreparedPermutationProblem {
         &self,
         labels: &[i32],
         class_count: usize,
+        scratch: &mut FitScratch,
         out_betas: &mut [f64],
     ) -> PermutationFitDiagnostics {
         let dims = ProblemDims {
@@ -330,7 +347,15 @@ impl PreparedPermutationProblem {
             v: self.fixed_dims.v,
         };
 
-        match fit_problem_into(&self.problem, labels, &self.y, dims, self.opts, out_betas) {
+        match fit_problem_into_with_scratch(
+            &self.problem,
+            labels,
+            &self.y,
+            dims,
+            self.opts,
+            scratch,
+            out_betas,
+        ) {
             Ok(diagnostics) => PermutationFitDiagnostics {
                 invalid_trial_count: diagnostics.invalid_trial_count,
                 rank: diagnostics.rank,
@@ -462,6 +487,7 @@ impl NpyBatchSink {
             NpyWriter::reopen(&self.temp_diagnostics_path, self.diagnostics_payload_offset)?;
         let mut betas = vec![f64::NAN; batch.single_len];
         let mut nan_slab: Option<Vec<f64>> = None;
+        let mut scratch = FitScratch::default();
 
         for permutation_index in range.start..range.end {
             let labels = batch.labels(permutation_index);
@@ -472,7 +498,12 @@ impl NpyBatchSink {
                     expected: "non-overflowing permutation_index * single_len".to_string(),
                     actual: format!("{permutation_index} * {} overflows", batch.single_len),
                 })?;
-            let diag = prepared.fit_one(labels, batch.class_counts[permutation_index], &mut betas);
+            let diag = prepared.fit_one(
+                labels,
+                batch.class_counts[permutation_index],
+                &mut scratch,
+                &mut betas,
+            );
             if diag.status == STGLM_STATUS_OK {
                 beta_writer.write_f64_values(beta_offset, &betas)?;
                 write_diag_row(&mut diagnostics_writer, permutation_index, &diag)?;

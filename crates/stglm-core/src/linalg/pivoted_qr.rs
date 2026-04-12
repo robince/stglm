@@ -324,8 +324,9 @@ impl Decomposition for PivotedQr {
 
     fn project_many(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
         let coeffs = self.solve_many(rhs)?;
-        let fitted = self.original.gemm(&coeffs)?;
-        rhs.subtract(&fitted)
+        let mut fitted = self.original.gemm(&coeffs)?;
+        fitted.subtract_from_in_place(rhs)?;
+        Ok(fitted)
     }
 
     fn rank(&self) -> usize {
@@ -350,17 +351,7 @@ fn call_dgeqp3(
     jpvt: &mut [i32],
     tau: &mut [f64],
 ) -> i32 {
-    unsafe {
-        lapacke::dgeqp3(
-            lapacke::Layout::ColumnMajor,
-            rows,
-            cols,
-            a,
-            lda,
-            jpvt,
-            tau,
-        )
-    }
+    unsafe { lapacke::dgeqp3(lapacke::Layout::ColumnMajor, rows, cols, a, lda, jpvt, tau) }
 }
 
 #[cfg(stglm_matlab_blas)]
@@ -385,9 +376,15 @@ fn call_dgeqp3(
     let lwork_query: MwSignedIndex = -1;
     unsafe {
         dgeqp3_(
-            &m, &n, a.as_mut_ptr(), &ld,
-            jpvt64.as_mut_ptr(), tau.as_mut_ptr(),
-            &mut work_size as *mut f64, &lwork_query, &mut info,
+            &m,
+            &n,
+            a.as_mut_ptr(),
+            &ld,
+            jpvt64.as_mut_ptr(),
+            tau.as_mut_ptr(),
+            &mut work_size as *mut f64,
+            &lwork_query,
+            &mut info,
         );
     }
     if info != 0 {
@@ -397,9 +394,15 @@ fn call_dgeqp3(
     let mut work = vec![0.0_f64; lwork as usize];
     unsafe {
         dgeqp3_(
-            &m, &n, a.as_mut_ptr(), &ld,
-            jpvt64.as_mut_ptr(), tau.as_mut_ptr(),
-            work.as_mut_ptr(), &lwork, &mut info,
+            &m,
+            &n,
+            a.as_mut_ptr(),
+            &ld,
+            jpvt64.as_mut_ptr(),
+            tau.as_mut_ptr(),
+            work.as_mut_ptr(),
+            &lwork,
+            &mut info,
         );
     }
 
@@ -423,7 +426,21 @@ fn call_dormqr(
     c: &mut [f64],
     ldc: i32,
 ) -> i32 {
-    unsafe { lapacke::dormqr(lapacke::Layout::ColumnMajor, side, trans, m, n, k, a, lda, tau, c, ldc) }
+    unsafe {
+        lapacke::dormqr(
+            lapacke::Layout::ColumnMajor,
+            side,
+            trans,
+            m,
+            n,
+            k,
+            a,
+            lda,
+            tau,
+            c,
+            ldc,
+        )
+    }
 }
 
 #[cfg(stglm_matlab_blas)]
@@ -451,11 +468,19 @@ fn call_dormqr(
     let lwork_query: MwSignedIndex = -1;
     unsafe {
         dormqr_(
-            &side, &trans,
-            &m64, &n64, &k64,
-            a.as_ptr(), &lda64, tau.as_ptr(),
-            c.as_mut_ptr(), &ldc64,
-            &mut work_size as *mut f64, &lwork_query, &mut info,
+            &side,
+            &trans,
+            &m64,
+            &n64,
+            &k64,
+            a.as_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            c.as_mut_ptr(),
+            &ldc64,
+            &mut work_size as *mut f64,
+            &lwork_query,
+            &mut info,
         );
     }
     if info != 0 {
@@ -465,37 +490,31 @@ fn call_dormqr(
     let mut work = vec![0.0_f64; lwork as usize];
     unsafe {
         dormqr_(
-            &side, &trans,
-            &m64, &n64, &k64,
-            a.as_ptr(), &lda64, tau.as_ptr(),
-            c.as_mut_ptr(), &ldc64,
-            work.as_mut_ptr(), &lwork, &mut info,
+            &side,
+            &trans,
+            &m64,
+            &n64,
+            &k64,
+            a.as_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            c.as_mut_ptr(),
+            &ldc64,
+            work.as_mut_ptr(),
+            &lwork,
+            &mut info,
         );
     }
     info as i32
 }
 
 #[cfg(not(stglm_matlab_blas))]
-fn call_dorgqr(
-    m: i32,
-    n: i32,
-    k: i32,
-    a: &mut [f64],
-    lda: i32,
-    tau: &[f64],
-) -> i32 {
+fn call_dorgqr(m: i32, n: i32, k: i32, a: &mut [f64], lda: i32, tau: &[f64]) -> i32 {
     unsafe { lapacke::dorgqr(lapacke::Layout::ColumnMajor, m, n, k, a, lda, tau) }
 }
 
 #[cfg(stglm_matlab_blas)]
-fn call_dorgqr(
-    m: i32,
-    n: i32,
-    k: i32,
-    a: &mut [f64],
-    lda: i32,
-    tau: &[f64],
-) -> i32 {
+fn call_dorgqr(m: i32, n: i32, k: i32, a: &mut [f64], lda: i32, tau: &[f64]) -> i32 {
     let m64 = m as MwSignedIndex;
     let n64 = n as MwSignedIndex;
     let k64 = k as MwSignedIndex;
@@ -507,9 +526,15 @@ fn call_dorgqr(
     let lwork_query: MwSignedIndex = -1;
     unsafe {
         dorgqr_(
-            &m64, &n64, &k64,
-            a.as_mut_ptr(), &lda64, tau.as_ptr(),
-            &mut work_size as *mut f64, &lwork_query, &mut info,
+            &m64,
+            &n64,
+            &k64,
+            a.as_mut_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            &mut work_size as *mut f64,
+            &lwork_query,
+            &mut info,
         );
     }
     if info != 0 {
@@ -519,9 +544,15 @@ fn call_dorgqr(
     let mut work = vec![0.0_f64; lwork as usize];
     unsafe {
         dorgqr_(
-            &m64, &n64, &k64,
-            a.as_mut_ptr(), &lda64, tau.as_ptr(),
-            work.as_mut_ptr(), &lwork, &mut info,
+            &m64,
+            &n64,
+            &k64,
+            a.as_mut_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            work.as_mut_ptr(),
+            &lwork,
+            &mut info,
         );
     }
     info as i32

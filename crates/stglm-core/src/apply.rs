@@ -1,6 +1,7 @@
 use crate::error::StglmError;
 use crate::matrix::ColMajorMatrix;
-use crate::setup::SetupWorkspace;
+use crate::scratch::ApplyScratch;
+use crate::setup::{SetupWorkspace, WorkspaceAccess};
 use crate::timing::stglm_debug;
 use crate::types::{FitDiagnostics, ProblemDims};
 
@@ -9,6 +10,48 @@ pub(crate) fn apply_workspace_into(
     y: &ColMajorMatrix,
     dims: ProblemDims,
     voxel_chunk_size: usize,
+    out_betas: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
+    let max_chunk_cols = dims.v.min(voxel_chunk_size);
+    let mut u_proj = ColMajorMatrix::zeros(workspace.u_flat().rows(), max_chunk_cols)?;
+    let mut p_flat = ColMajorMatrix::zeros(workspace.v_flat().cols(), max_chunk_cols)?;
+    apply_workspace_with_buffers(
+        workspace,
+        y,
+        dims,
+        voxel_chunk_size,
+        &mut u_proj,
+        &mut p_flat,
+        out_betas,
+    )
+}
+
+pub(crate) fn apply_workspace_into_with_scratch<W: WorkspaceAccess>(
+    workspace: &W,
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    voxel_chunk_size: usize,
+    scratch: &mut ApplyScratch,
+    out_betas: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
+    apply_workspace_with_buffers(
+        workspace,
+        y,
+        dims,
+        voxel_chunk_size,
+        &mut scratch.u_proj,
+        &mut scratch.p_flat,
+        out_betas,
+    )
+}
+
+fn apply_workspace_with_buffers<W: WorkspaceAccess>(
+    workspace: &W,
+    y: &ColMajorMatrix,
+    dims: ProblemDims,
+    voxel_chunk_size: usize,
+    u_proj: &mut ColMajorMatrix,
+    p_flat: &mut ColMajorMatrix,
     out_betas: &mut [f64],
 ) -> Result<FitDiagnostics, StglmError> {
     let expected_len = dims
@@ -30,21 +73,42 @@ pub(crate) fn apply_workspace_into(
 
     stglm_debug!(
         "apply ENTRY  N={} B={} V={} chunk_size={} u_flat={}x{} v_flat={}x{}",
-        dims.n, dims.b, dims.v, voxel_chunk_size,
-        workspace.u_flat().rows(), workspace.u_flat().cols(),
-        workspace.v_flat().rows(), workspace.v_flat().cols()
+        dims.n,
+        dims.b,
+        dims.v,
+        voxel_chunk_size,
+        workspace.u_flat().rows(),
+        workspace.u_flat().cols(),
+        workspace.v_flat().rows(),
+        workspace.v_flat().cols()
     );
     let n_chunks = (dims.v + voxel_chunk_size - 1) / voxel_chunk_size;
-    out_betas.fill(f64::NAN);
-    for (chunk_index, y_chunk) in y.column_chunks(voxel_chunk_size).into_iter().enumerate() {
+    if workspace.valid().iter().any(|&ok| !ok) {
+        out_betas.fill(f64::NAN);
+    }
+
+    for (chunk_index, y_chunk) in y.column_chunk_views(voxel_chunk_size).enumerate() {
         stglm_debug!(
             "  apply chunk {}/{}: y_chunk={}x{}, u_flat.gemm...",
-            chunk_index + 1, n_chunks, y_chunk.rows(), y_chunk.cols()
+            chunk_index + 1,
+            n_chunks,
+            y_chunk.rows(),
+            y_chunk.cols()
         );
-        let u_proj = workspace.u_flat().gemm(&y_chunk)?;
-        stglm_debug!("    u_proj DONE {}x{}, v_flat.transpose_gemm...", u_proj.rows(), u_proj.cols());
-        let p_flat = workspace.v_flat().transpose_gemm(&y_chunk)?;
-        stglm_debug!("    p_flat DONE {}x{}, accumulating trials...", p_flat.rows(), p_flat.cols());
+        u_proj.reset(workspace.u_flat().rows(), y_chunk.cols())?;
+        workspace.u_flat().gemm_into(&y_chunk, u_proj)?;
+        stglm_debug!(
+            "    u_proj DONE {}x{}, v_flat.transpose_gemm...",
+            u_proj.rows(),
+            u_proj.cols()
+        );
+        p_flat.reset(workspace.v_flat().cols(), y_chunk.cols())?;
+        workspace.v_flat().transpose_gemm_into(&y_chunk, p_flat)?;
+        stglm_debug!(
+            "    p_flat DONE {}x{}, accumulating trials...",
+            p_flat.rows(),
+            p_flat.cols()
+        );
         let u_proj_rows = u_proj.rows();
         let p_flat_rows = p_flat.rows();
         let u_proj_data = u_proj.as_slice();

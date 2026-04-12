@@ -6,6 +6,7 @@ pub mod linalg;
 pub mod matrix;
 mod npy;
 pub mod permutation;
+pub(crate) mod scratch;
 pub(crate) mod scalar;
 pub(crate) mod setup;
 pub(crate) mod timing;
