@@ -29,6 +29,8 @@ typedef struct {
 typedef struct {
     double rank_tol;
     size_t voxel_chunk_size;
+    uint8_t use_reduced_apply;
+    uint8_t reserved[7];
 } StglmOptions;
 
 typedef struct {

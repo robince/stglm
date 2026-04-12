@@ -153,6 +153,7 @@ fn run_fit_from_slices(
     let opts = FitOptions {
         rank_tol,
         voxel_chunk_size,
+        use_reduced_apply: false,
     };
 
     let x = ColMajorMatrix::from_vec(t, p, x_data)?;
@@ -198,6 +199,7 @@ fn prepare_problem_from_slices(
     let opts = FitOptions {
         rank_tol,
         voxel_chunk_size,
+        use_reduced_apply: false,
     };
 
     let x = ColMajorMatrix::from_vec(t, p, x_data)?;

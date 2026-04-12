@@ -25,6 +25,8 @@ fn ffi_fit_returns_success_for_small_problem() {
     let opts = StglmOptions {
         rank_tol: 1e-10,
         voxel_chunk_size: 32,
+        use_reduced_apply: 0,
+        reserved: [0; 7],
     };
     let mut out = [0.0; 3];
     let mut diag = StglmDiag::default();
@@ -63,6 +65,8 @@ fn prepared_permutation_handle_supports_single_and_batch_fit() {
     let opts = StglmOptions {
         rank_tol: 1e-10,
         voxel_chunk_size: 32,
+        use_reduced_apply: 0,
+        reserved: [0; 7],
     };
 
     let mut handle = ptr::null_mut();

@@ -9,6 +9,9 @@ use crate::workspace::WorkspaceProblem;
 pub(crate) struct SetupWorkspace {
     basis: usize,
     labels: Vec<usize>,
+    active_class_blocks: Vec<Option<usize>>,
+    ata_inv: ColMajorMatrix,
+    xc: ColMajorMatrix,
     u_flat: ColMajorMatrix,
     v_flat: ColMajorMatrix,
     r_blocks: Vec<f64>,
@@ -19,6 +22,9 @@ pub(crate) struct SetupWorkspace {
 pub(crate) struct SetupWorkspaceRef<'a> {
     basis: usize,
     labels: &'a [usize],
+    active_class_positions: &'a [usize],
+    ata_inv: &'a ColMajorMatrix,
+    xc: &'a ColMajorMatrix,
     u_flat: &'a ColMajorMatrix,
     v_flat: &'a ColMajorMatrix,
     r_blocks: &'a [f64],
@@ -28,6 +34,9 @@ pub(crate) struct SetupWorkspaceRef<'a> {
 
 pub(crate) trait WorkspaceAccess {
     fn class(&self, trial: usize) -> usize;
+    fn active_class_block(&self, class: usize) -> usize;
+    fn ata_inv(&self) -> &ColMajorMatrix;
+    fn xc(&self) -> &ColMajorMatrix;
     fn u_flat(&self) -> &ColMajorMatrix;
     fn v_flat(&self) -> &ColMajorMatrix;
     fn r_block_slice(&self, trial: usize) -> &[f64];
@@ -38,6 +47,18 @@ pub(crate) trait WorkspaceAccess {
 impl WorkspaceAccess for SetupWorkspace {
     fn class(&self, trial: usize) -> usize {
         self.labels[trial]
+    }
+
+    fn active_class_block(&self, class: usize) -> usize {
+        self.active_class_blocks[class].expect("trials only reference active classes")
+    }
+
+    fn ata_inv(&self) -> &ColMajorMatrix {
+        &self.ata_inv
+    }
+
+    fn xc(&self) -> &ColMajorMatrix {
+        &self.xc
     }
 
     fn u_flat(&self) -> &ColMajorMatrix {
@@ -66,6 +87,18 @@ impl WorkspaceAccess for SetupWorkspace {
 impl WorkspaceAccess for SetupWorkspaceRef<'_> {
     fn class(&self, trial: usize) -> usize {
         self.labels[trial]
+    }
+
+    fn active_class_block(&self, class: usize) -> usize {
+        self.active_class_positions[class]
+    }
+
+    fn ata_inv(&self) -> &ColMajorMatrix {
+        self.ata_inv
+    }
+
+    fn xc(&self) -> &ColMajorMatrix {
+        self.xc
     }
 
     fn u_flat(&self) -> &ColMajorMatrix {
@@ -184,11 +217,13 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     let u_timer = TimingGuard::start();
     stglm_debug!(
         "  step 4/5: selected_solution_rows offset={} count={}...",
-        problem.class_sum_offset(),
-        s_flat.cols()
+        0,
+        a.cols()
     );
-    let u_active = qr.selected_solution_rows(problem.class_sum_offset(), s_flat.cols())?;
-    stglm_debug!("    u_active={}x{}", u_active.rows(), u_active.cols());
+    let a_pinv = qr.selected_solution_rows(0, a.cols())?;
+    stglm_debug!("    a_pinv={}x{}", a_pinv.rows(), a_pinv.cols());
+    let ata_inv = pinv_times_pinv_transpose(&a_pinv)?;
+    let u_active = a_pinv.block(problem.class_sum_offset(), s_flat.cols());
     let mut u_flat = ColMajorMatrix::zeros(0, 0)?;
     expand_class_solution_rows_into(dims, &active_class_blocks, &u_active, &mut u_flat)?;
     stglm_debug!(
@@ -239,6 +274,9 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     Ok(SetupWorkspace {
         basis: dims.b,
         labels: labels_usize,
+        active_class_blocks,
+        ata_inv,
+        xc,
         u_flat,
         v_flat,
         r_blocks,
@@ -267,6 +305,12 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
     let class_sum_timer = TimingGuard::start();
     stglm_debug!("  step 1/5: build_class_sums...");
     let active_class_blocks = active_class_blocks(labels, dims.k);
+    scratch.active_class_positions.clear();
+    scratch.active_class_positions.extend(
+        active_class_blocks
+            .iter()
+            .map(|block| block.unwrap_or(usize::MAX)),
+    );
     build_class_sums_into(
         problem.c(),
         labels,
@@ -316,19 +360,23 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
         problem.c_flat().rows(),
         problem.c_flat().cols()
     );
-    let xc = qr.solve_many(problem.c_flat())?;
-    stglm_debug!("    solve_many DONE  xc={}x{}", xc.rows(), xc.cols());
+    scratch.xc = qr.solve_many(problem.c_flat())?;
+    stglm_debug!(
+        "    solve_many DONE  xc={}x{}",
+        scratch.xc.rows(),
+        scratch.xc.cols()
+    );
     stglm_debug!(
         "    A.gemm(xc): A={}x{} * xc={}x{}...",
         scratch.a.rows(),
         scratch.a.cols(),
-        xc.rows(),
-        xc.cols()
+        scratch.xc.rows(),
+        scratch.xc.cols()
     );
     scratch
         .v_flat
         .reset(problem.c_flat().rows(), problem.c_flat().cols())?;
-    scratch.a.gemm_into(&xc, &mut scratch.v_flat)?;
+    scratch.a.gemm_into(&scratch.xc, &mut scratch.v_flat)?;
     stglm_debug!(
         "    gemm DONE  fitted={}x{}",
         scratch.v_flat.rows(),
@@ -355,11 +403,13 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
     let u_timer = TimingGuard::start();
     stglm_debug!(
         "  step 4/5: selected_solution_rows offset={} count={}...",
-        problem.class_sum_offset(),
-        scratch.s_flat.cols()
+        0,
+        scratch.a.cols()
     );
-    let u_active = qr.selected_solution_rows(problem.class_sum_offset(), scratch.s_flat.cols())?;
-    stglm_debug!("    u_active={}x{}", u_active.rows(), u_active.cols());
+    let a_pinv = qr.selected_solution_rows(0, scratch.a.cols())?;
+    stglm_debug!("    a_pinv={}x{}", a_pinv.rows(), a_pinv.cols());
+    scratch.ata_inv = pinv_times_pinv_transpose(&a_pinv)?;
+    let u_active = a_pinv.block(problem.class_sum_offset(), scratch.s_flat.cols());
     expand_class_solution_rows_into(dims, &active_class_blocks, &u_active, &mut scratch.u_flat)?;
     stglm_debug!(
         "  step 4/5: u_rows DONE  u_flat={}x{}",
@@ -410,6 +460,9 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
     Ok(SetupWorkspaceRef {
         basis: dims.b,
         labels: &scratch.labels,
+        active_class_positions: &scratch.active_class_positions,
+        ata_inv: &scratch.ata_inv,
+        xc: &scratch.xc,
         u_flat: &scratch.u_flat,
         v_flat: &scratch.v_flat,
         r_blocks: &scratch.r_blocks,
@@ -625,6 +678,23 @@ fn dot_column_self(column_matrix: &crate::matrix::ColMajorMatrixRef<'_>) -> f64 
         acc += value * value;
     }
     acc
+}
+
+fn pinv_times_pinv_transpose(a_pinv: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+    let rows = a_pinv.rows();
+    let cols = a_pinv.cols();
+    let mut out = ColMajorMatrix::zeros(rows, rows)?;
+    for left in 0..rows {
+        for right in 0..rows {
+            let mut acc = 0.0;
+            for col in 0..cols {
+                let offset = col * rows;
+                acc += a_pinv.as_slice()[offset + left] * a_pinv.as_slice()[offset + right];
+            }
+            out.as_mut_slice()[right * rows + left] = acc;
+        }
+    }
+    Ok(out)
 }
 
 fn scalar_inverse_is_valid(value: f64, rank_tol: f64) -> bool {

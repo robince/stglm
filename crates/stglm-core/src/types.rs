@@ -22,6 +22,7 @@ pub struct ProblemDims {
 pub struct FitOptions {
     pub rank_tol: f64,
     pub voxel_chunk_size: usize,
+    pub use_reduced_apply: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,6 +36,7 @@ impl Default for FitOptions {
         Self {
             rank_tol: 1e-10,
             voxel_chunk_size: 256,
+            use_reduced_apply: false,
         }
     }
 }

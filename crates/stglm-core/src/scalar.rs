@@ -1,5 +1,6 @@
 use crate::error::StglmError;
 use crate::matrix::ColMajorMatrix;
+use crate::scratch::ApplyScratch;
 use crate::setup::build_workspace_for_problem;
 use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, FitOutput, ProblemDims};
@@ -36,7 +37,14 @@ pub(crate) fn fit_scalar_into<P: WorkspaceProblem>(
     #[cfg(test)]
     test_hooks::record_scalar_dispatch();
 
-    stglm_debug!("fit_scalar_into ENTRY  T={} N={} B={} K={} V={}", dims.t, dims.n, dims.b, dims.k, dims.v);
+    stglm_debug!(
+        "fit_scalar_into ENTRY  T={} N={} B={} K={} V={}",
+        dims.t,
+        dims.n,
+        dims.b,
+        dims.k,
+        dims.v
+    );
     let total_timer = TimingGuard::start();
     let setup_timer = TimingGuard::start();
     let workspace = build_workspace_for_problem(problem, labels, dims, opts)?;
@@ -44,20 +52,40 @@ pub(crate) fn fit_scalar_into<P: WorkspaceProblem>(
         setup_timer.log(
             "setup",
             format!(
-                "scalar path T={} N={} B={} K={} V={} voxel_chunk_size={}",
-                dims.t, dims.n, dims.b, dims.k, dims.v, opts.voxel_chunk_size
+                "scalar path T={} N={} B={} K={} V={} voxel_chunk_size={} reduced={}",
+                dims.t,
+                dims.n,
+                dims.b,
+                dims.k,
+                dims.v,
+                opts.voxel_chunk_size,
+                opts.use_reduced_apply
             ),
         );
     }
     let apply_timer = TimingGuard::start();
-    let diagnostics =
-        crate::apply::apply_workspace_into(&workspace, y, dims, opts.voxel_chunk_size, out_betas)?;
+    let diagnostics = if opts.use_reduced_apply {
+        let xty = problem.x().transpose_gemm(y)?;
+        let cty = problem.c_flat().transpose_gemm(y)?;
+        let mut scratch = ApplyScratch::default();
+        crate::apply::apply_workspace_reduced_into_with_scratch(
+            &workspace,
+            &xty,
+            &cty,
+            dims,
+            opts.voxel_chunk_size,
+            &mut scratch,
+            out_betas,
+        )?
+    } else {
+        crate::apply::apply_workspace_into(&workspace, y, dims, opts.voxel_chunk_size, out_betas)?
+    };
     if timing_enabled() {
         apply_timer.log(
             "apply",
             format!(
-                "scalar path voxel_count={} chunk_size={}",
-                dims.v, opts.voxel_chunk_size
+                "scalar path voxel_count={} chunk_size={} reduced={}",
+                dims.v, opts.voxel_chunk_size, opts.use_reduced_apply
             ),
         );
         total_timer.log(

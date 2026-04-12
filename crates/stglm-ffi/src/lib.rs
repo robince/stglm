@@ -30,6 +30,8 @@ pub struct StglmDims {
 pub struct StglmOptions {
     pub rank_tol: f64,
     pub voxel_chunk_size: usize,
+    pub use_reduced_apply: u8,
+    pub reserved: [u8; 7],
 }
 
 impl Default for StglmOptions {
@@ -38,6 +40,8 @@ impl Default for StglmOptions {
         Self {
             rank_tol: opts.rank_tol,
             voxel_chunk_size: opts.voxel_chunk_size,
+            use_reduced_apply: u8::from(opts.use_reduced_apply),
+            reserved: [0; 7],
         }
     }
 }
@@ -332,6 +336,7 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     let opts_core = FitOptions {
         rank_tol: args.opts.rank_tol,
         voxel_chunk_size: args.opts.voxel_chunk_size,
+        use_reduced_apply: args.opts.use_reduced_apply != 0,
     };
 
     let x_len = checked_len2(args.dims.t, args.dims.p).ok_or(STGLM_STATUS_INVALID_INPUT)?;
@@ -373,8 +378,8 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     )
     .map_err(map_core_error)?;
 
-    let result = fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core)
-        .map_err(map_core_error)?;
+    let result =
+        fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
     if result.betas.len() != out_len {
         return Err(STGLM_STATUS_INTERNAL_ERROR);
     }
@@ -423,6 +428,7 @@ fn perm_prepare_ffi(
     let opts = FitOptions {
         rank_tol: opts.rank_tol,
         voxel_chunk_size: opts.voxel_chunk_size,
+        use_reduced_apply: opts.use_reduced_apply != 0,
     };
 
     let prepared = PreparedPermutationProblem::new(x, c, y, opts).map_err(map_core_error)?;

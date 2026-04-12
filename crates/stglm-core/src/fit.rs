@@ -1,11 +1,11 @@
 pub use crate::input::FitInputRef;
 
-use crate::apply::{apply_workspace_into, apply_workspace_into_with_scratch};
+use crate::apply::{apply_workspace_into, apply_workspace_reduced_into_with_scratch};
 use crate::error::StglmError;
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
 use crate::scalar::{fit_scalar, fit_scalar_into};
-use crate::scratch::FitScratch;
-use crate::setup::{build_workspace_for_problem, build_workspace_for_problem_in_scratch};
+use crate::scratch::ApplyScratch;
+use crate::setup::build_workspace_for_problem;
 use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, FitOutput, ProblemDims};
 use crate::workspace::{ProblemData, WorkspaceProblem};
@@ -91,66 +91,40 @@ pub(crate) fn fit_problem_into<P: WorkspaceProblem>(
         setup_timer.log(
             "setup",
             format!(
-                "T={} N={} B={} K={} V={} voxel_chunk_size={}",
-                dims.t, dims.n, dims.b, dims.k, dims.v, opts.voxel_chunk_size
+                "T={} N={} B={} K={} V={} voxel_chunk_size={} reduced={}",
+                dims.t,
+                dims.n,
+                dims.b,
+                dims.k,
+                dims.v,
+                opts.voxel_chunk_size,
+                opts.use_reduced_apply
             ),
         );
     }
     let apply_timer = TimingGuard::start();
-    let diagnostics = apply_workspace_into(&workspace, y, dims, opts.voxel_chunk_size, out_betas)?;
+    let diagnostics = if opts.use_reduced_apply {
+        let xty = problem.x().transpose_gemm(y)?;
+        let cty = problem.c_flat().transpose_gemm(y)?;
+        let mut scratch = ApplyScratch::default();
+        apply_workspace_reduced_into_with_scratch(
+            &workspace,
+            &xty,
+            &cty,
+            dims,
+            opts.voxel_chunk_size,
+            &mut scratch,
+            out_betas,
+        )?
+    } else {
+        apply_workspace_into(&workspace, y, dims, opts.voxel_chunk_size, out_betas)?
+    };
     if timing_enabled() {
         apply_timer.log(
             "apply",
             format!(
-                "voxel_count={} chunk_size={}",
-                dims.v, opts.voxel_chunk_size
-            ),
-        );
-        total_timer.log(
-            "total",
-            format!("invalid_trial_count={}", diagnostics.invalid_trial_count),
-        );
-    }
-    Ok(diagnostics)
-}
-
-pub(crate) fn fit_problem_into_with_scratch<P: WorkspaceProblem>(
-    problem: &P,
-    labels: &[i32],
-    y: &ColMajorMatrix,
-    dims: ProblemDims,
-    opts: FitOptions,
-    scratch: &mut FitScratch,
-    out_betas: &mut [f64],
-) -> Result<FitDiagnostics, StglmError> {
-    let total_timer = TimingGuard::start();
-    let setup_timer = TimingGuard::start();
-    let workspace =
-        build_workspace_for_problem_in_scratch(problem, labels, dims, opts, &mut scratch.setup)?;
-    if timing_enabled() {
-        setup_timer.log(
-            "setup",
-            format!(
-                "T={} N={} B={} K={} V={} voxel_chunk_size={}",
-                dims.t, dims.n, dims.b, dims.k, dims.v, opts.voxel_chunk_size
-            ),
-        );
-    }
-    let apply_timer = TimingGuard::start();
-    let diagnostics = apply_workspace_into_with_scratch(
-        &workspace,
-        y,
-        dims,
-        opts.voxel_chunk_size,
-        &mut scratch.apply,
-        out_betas,
-    )?;
-    if timing_enabled() {
-        apply_timer.log(
-            "apply",
-            format!(
-                "voxel_count={} chunk_size={}",
-                dims.v, opts.voxel_chunk_size
+                "voxel_count={} chunk_size={} reduced={}",
+                dims.v, opts.voxel_chunk_size, opts.use_reduced_apply
             ),
         );
         total_timer.log(

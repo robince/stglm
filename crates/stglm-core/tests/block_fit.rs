@@ -71,3 +71,35 @@ fn chunked_apply_matches_unchunked_apply() {
         assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
     }
 }
+
+#[test]
+fn block_reduced_apply_matches_default_apply() {
+    let fixture = small_multibasis_fixture();
+
+    let default_fit = fit_class_lss(
+        &fixture.x,
+        &fixture.c,
+        &fixture.labels,
+        &fixture.y,
+        fixture.dims,
+        fixture.opts,
+    )
+    .unwrap();
+
+    let mut reduced_opts = fixture.opts;
+    reduced_opts.use_reduced_apply = true;
+    let reduced_fit = fit_class_lss(
+        &fixture.x,
+        &fixture.c,
+        &fixture.labels,
+        &fixture.y,
+        fixture.dims,
+        reduced_opts,
+    )
+    .unwrap();
+
+    assert_eq!(default_fit.diagnostics, reduced_fit.diagnostics);
+    for (lhs, rhs) in default_fit.betas.iter().zip(reduced_fit.betas.iter()) {
+        assert_relative_eq!(lhs, rhs, epsilon = 1e-8);
+    }
+}

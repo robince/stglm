@@ -5,19 +5,20 @@ use std::sync::Mutex;
 use rayon::prelude::*;
 use rayon::ThreadPoolBuilder;
 
+use crate::apply::apply_workspace_reduced_into_with_scratch;
 use crate::error::StglmError;
-use crate::fit::fit_problem_into_with_scratch;
 use crate::input::{derive_class_count, validate_fixed_problem_inputs, FixedProblemDims};
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
 use crate::npy::NpyWriter;
 use crate::scratch::FitScratch;
+use crate::setup::build_workspace_for_problem_in_scratch;
 use crate::types::{
     FitOptions, PermutationBatchOptions, PermutationBatchOutput, PermutationFitDiagnostics,
     PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
     STGLM_STATUS_INVALID_LABEL, STGLM_STATUS_INVALID_OPTION, STGLM_STATUS_NONFINITE_INPUT,
     STGLM_STATUS_OK, STGLM_STATUS_SHAPE_MISMATCH,
 };
-use crate::workspace::PreparedProblemData;
+use crate::workspace::{PreparedProblemData, WorkspaceProblem};
 
 static OPENBLAS_THREAD_GUARD: Mutex<()> = Mutex::new(());
 
@@ -30,7 +31,8 @@ unsafe extern "C" {
 #[derive(Debug)]
 pub struct PreparedPermutationProblem {
     problem: PreparedProblemData,
-    y: ColMajorMatrix,
+    xty: ColMajorMatrix,
+    cty: ColMajorMatrix,
     fixed_dims: FixedProblemDims,
     opts: FitOptions,
     scratch: Mutex<FitScratch>,
@@ -98,9 +100,13 @@ impl PreparedPermutationProblem {
         opts: FitOptions,
     ) -> Result<Self, StglmError> {
         let fixed_dims = validate_fixed_problem_inputs(&x, &c, &y, opts)?;
+        let problem = PreparedProblemData::new(x, c)?;
+        let xty = problem.x().transpose_gemm(&y)?;
+        let cty = problem.c_flat().transpose_gemm(&y)?;
         Ok(Self {
-            problem: PreparedProblemData::new(x, c)?,
-            y,
+            problem,
+            xty,
+            cty,
             fixed_dims,
             opts,
             scratch: Mutex::new(FitScratch::default()),
@@ -114,15 +120,7 @@ impl PreparedPermutationProblem {
             name: "prepared_permutation_problem",
             reason: "scratch workspace mutex is poisoned".to_string(),
         })?;
-        let diagnostics = fit_problem_into_with_scratch(
-            &self.problem,
-            labels,
-            &self.y,
-            dims,
-            self.opts,
-            &mut scratch,
-            &mut betas,
-        )?;
+        let diagnostics = self.fit_reduced_into(labels, dims, &mut scratch, &mut betas)?;
         Ok(crate::types::FitOutput {
             betas,
             dims,
@@ -347,15 +345,7 @@ impl PreparedPermutationProblem {
             v: self.fixed_dims.v,
         };
 
-        match fit_problem_into_with_scratch(
-            &self.problem,
-            labels,
-            &self.y,
-            dims,
-            self.opts,
-            scratch,
-            out_betas,
-        ) {
+        match self.fit_reduced_into(labels, dims, scratch, out_betas) {
             Ok(diagnostics) => PermutationFitDiagnostics {
                 invalid_trial_count: diagnostics.invalid_trial_count,
                 rank: diagnostics.rank,
@@ -400,6 +390,31 @@ impl PreparedPermutationProblem {
 
     pub fn voxel_count(&self) -> usize {
         self.fixed_dims.v
+    }
+
+    fn fit_reduced_into(
+        &self,
+        labels: &[i32],
+        dims: ProblemDims,
+        scratch: &mut FitScratch,
+        out_betas: &mut [f64],
+    ) -> Result<crate::types::FitDiagnostics, StglmError> {
+        let workspace = build_workspace_for_problem_in_scratch(
+            &self.problem,
+            labels,
+            dims,
+            self.opts,
+            &mut scratch.setup,
+        )?;
+        apply_workspace_reduced_into_with_scratch(
+            &workspace,
+            &self.xty,
+            &self.cty,
+            dims,
+            self.opts.voxel_chunk_size,
+            &mut scratch.apply,
+            out_betas,
+        )
     }
 }
 
