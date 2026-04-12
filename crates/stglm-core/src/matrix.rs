@@ -1,5 +1,66 @@
 use crate::error::StglmError;
 
+#[cfg(stglm_has_openblas)]
+use std::ffi::c_int;
+
+/// MATLAB's libmwblas/libmwlapack use ILP64 (64-bit integers, i.e.
+/// `mwSignedIndex` = `ptrdiff_t`).  All Fortran integer arguments must be
+/// `isize` when calling into MATLAB's BLAS/LAPACK.
+#[cfg(stglm_matlab_blas)]
+type MwSignedIndex = isize;
+
+// ---------------------------------------------------------------------------
+// CBLAS interface (used with OpenBLAS)
+// ---------------------------------------------------------------------------
+#[cfg(stglm_has_openblas)]
+const CBLAS_COL_MAJOR: c_int = 102;
+#[cfg(stglm_has_openblas)]
+const CBLAS_NO_TRANS: c_int = 111;
+#[cfg(stglm_has_openblas)]
+const CBLAS_TRANS: c_int = 112;
+
+#[cfg(stglm_has_openblas)]
+unsafe extern "C" {
+    fn cblas_dgemm(
+        layout: c_int,
+        transa: c_int,
+        transb: c_int,
+        m: c_int,
+        n: c_int,
+        k: c_int,
+        alpha: f64,
+        a: *const f64,
+        lda: c_int,
+        b: *const f64,
+        ldb: c_int,
+        beta: f64,
+        c: *mut f64,
+        ldc: c_int,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Fortran BLAS interface (used with MATLAB's libmwblas, ILP64)
+// ---------------------------------------------------------------------------
+#[cfg(stglm_matlab_blas)]
+unsafe extern "C" {
+    fn dgemm_(
+        transa: *const u8,
+        transb: *const u8,
+        m: *const MwSignedIndex,
+        n: *const MwSignedIndex,
+        k: *const MwSignedIndex,
+        alpha: *const f64,
+        a: *const f64,
+        lda: *const MwSignedIndex,
+        b: *const f64,
+        ldb: *const MwSignedIndex,
+        beta: *const f64,
+        c: *mut f64,
+        ldc: *const MwSignedIndex,
+    );
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColMajorMatrix {
     rows: usize,
@@ -74,25 +135,19 @@ impl ColMajorMatrix {
         }
 
         let mut out = ColMajorMatrix::zeros(self.rows, rhs.cols)?;
-        let self_rows = self.rows;
-        let rhs_rows = rhs.rows;
-        let out_rows = out.rows;
-        let self_data = &self.data;
-        let rhs_data = &rhs.data;
-        let out_data = &mut out.data;
-        for rhs_col in 0..rhs.cols {
-            let rhs_offset = rhs_col * rhs_rows;
-            let out_offset = rhs_col * out_rows;
-            for shared in 0..self.cols {
-                let scale = rhs_data[rhs_offset + shared];
-                if scale == 0.0 {
-                    continue;
-                }
-                let self_offset = shared * self_rows;
-                for row in 0..self_rows {
-                    out_data[out_offset + row] += self_data[self_offset + row] * scale;
-                }
-            }
+        #[cfg(stglm_has_openblas)]
+        {
+            gemm_cblas(self, rhs, &mut out, CBLAS_NO_TRANS, CBLAS_NO_TRANS,
+                       self.rows, rhs.cols, self.cols)?;
+        }
+        #[cfg(stglm_matlab_blas)]
+        {
+            gemm_fortran(self, rhs, &mut out, b'N', b'N',
+                         self.rows, rhs.cols, self.cols)?;
+        }
+        #[cfg(not(any(stglm_has_openblas, stglm_matlab_blas)))]
+        {
+            gemm_fallback(self, rhs, &mut out);
         }
         Ok(out)
     }
@@ -111,21 +166,19 @@ impl ColMajorMatrix {
         }
 
         let mut out = ColMajorMatrix::zeros(self.cols, rhs.cols)?;
-        let self_rows = self.rows;
-        let out_rows = out.rows;
-        let self_data = &self.data;
-        let rhs_data = &rhs.data;
-        let out_data = &mut out.data;
-        for rhs_col in 0..rhs.cols {
-            let rhs_offset = rhs_col * rhs.rows;
-            for left_col in 0..self.cols {
-                let mut acc = 0.0;
-                let left_offset = left_col * self_rows;
-                for row in 0..self_rows {
-                    acc += self_data[left_offset + row] * rhs_data[rhs_offset + row];
-                }
-                out_data[rhs_col * out_rows + left_col] = acc;
-            }
+        #[cfg(stglm_has_openblas)]
+        {
+            gemm_cblas(self, rhs, &mut out, CBLAS_TRANS, CBLAS_NO_TRANS,
+                       self.cols, rhs.cols, self.rows)?;
+        }
+        #[cfg(stglm_matlab_blas)]
+        {
+            gemm_fortran(self, rhs, &mut out, b'T', b'N',
+                         self.cols, rhs.cols, self.rows)?;
+        }
+        #[cfg(not(any(stglm_has_openblas, stglm_matlab_blas)))]
+        {
+            transpose_gemm_fallback(self, rhs, &mut out);
         }
         Ok(out)
     }
@@ -271,6 +324,121 @@ impl ColMajorMatrix {
     }
 }
 
+#[cfg(stglm_has_openblas)]
+fn gemm_cblas(
+    lhs: &ColMajorMatrix,
+    rhs: &ColMajorMatrix,
+    out: &mut ColMajorMatrix,
+    transa: c_int,
+    transb: c_int,
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), StglmError> {
+    let m = as_blas_int(m, "matrix multiply m")?;
+    let n = as_blas_int(n, "matrix multiply n")?;
+    let k = as_blas_int(k, "matrix multiply k")?;
+    let lda = as_blas_int(lhs.rows, "matrix multiply lda")?;
+    let ldb = as_blas_int(rhs.rows, "matrix multiply ldb")?;
+    let ldc = as_blas_int(out.rows, "matrix multiply ldc")?;
+
+    unsafe {
+        cblas_dgemm(
+            CBLAS_COL_MAJOR, transa, transb,
+            m, n, k,
+            1.0, lhs.data.as_ptr(), lda,
+            rhs.data.as_ptr(), ldb,
+            0.0, out.data.as_mut_ptr(), ldc,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(stglm_matlab_blas)]
+fn gemm_fortran(
+    lhs: &ColMajorMatrix,
+    rhs: &ColMajorMatrix,
+    out: &mut ColMajorMatrix,
+    transa: u8,
+    transb: u8,
+    m: usize,
+    n: usize,
+    k: usize,
+) -> Result<(), StglmError> {
+    let m = m as MwSignedIndex;
+    let n = n as MwSignedIndex;
+    let k = k as MwSignedIndex;
+    let lda = lhs.rows as MwSignedIndex;
+    let ldb = rhs.rows as MwSignedIndex;
+    let ldc = out.rows as MwSignedIndex;
+    let alpha: f64 = 1.0;
+    let beta: f64 = 0.0;
+
+    unsafe {
+        dgemm_(
+            &transa, &transb,
+            &m, &n, &k,
+            &alpha, lhs.data.as_ptr(), &lda,
+            rhs.data.as_ptr(), &ldb,
+            &beta, out.data.as_mut_ptr(), &ldc,
+        );
+    }
+    Ok(())
+}
+
+#[cfg(not(any(stglm_has_openblas, stglm_matlab_blas)))]
+fn gemm_fallback(lhs: &ColMajorMatrix, rhs: &ColMajorMatrix, out: &mut ColMajorMatrix) {
+    let lhs_rows = lhs.rows;
+    let rhs_rows = rhs.rows;
+    let out_rows = out.rows;
+    let lhs_data = &lhs.data;
+    let rhs_data = &rhs.data;
+    let out_data = &mut out.data;
+    for rhs_col in 0..rhs.cols {
+        let rhs_offset = rhs_col * rhs_rows;
+        let out_offset = rhs_col * out_rows;
+        for shared in 0..lhs.cols {
+            let scale = rhs_data[rhs_offset + shared];
+            if scale == 0.0 {
+                continue;
+            }
+            let lhs_offset = shared * lhs_rows;
+            for row in 0..lhs_rows {
+                out_data[out_offset + row] += lhs_data[lhs_offset + row] * scale;
+            }
+        }
+    }
+}
+
+#[cfg(not(any(stglm_has_openblas, stglm_matlab_blas)))]
+fn transpose_gemm_fallback(lhs: &ColMajorMatrix, rhs: &ColMajorMatrix, out: &mut ColMajorMatrix) {
+    let lhs_rows = lhs.rows;
+    let out_rows = out.rows;
+    let lhs_data = &lhs.data;
+    let rhs_data = &rhs.data;
+    let out_data = &mut out.data;
+    for rhs_col in 0..rhs.cols {
+        let rhs_offset = rhs_col * rhs.rows;
+        for left_col in 0..lhs.cols {
+            let mut acc = 0.0;
+            let left_offset = left_col * lhs_rows;
+            for row in 0..lhs_rows {
+                acc += lhs_data[left_offset + row] * rhs_data[rhs_offset + row];
+            }
+            out_data[rhs_col * out_rows + left_col] = acc;
+        }
+    }
+}
+
+#[cfg(stglm_has_openblas)]
+fn as_blas_int(value: usize, name: &'static str) -> Result<c_int, StglmError> {
+    i32::try_from(value).map_err(|_| StglmError::ShapeMismatch {
+        name,
+        expected: "value <= i32::MAX".to_string(),
+        actual: value.to_string(),
+    })
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColMajorTensor3 {
     rows: usize,
@@ -357,4 +525,33 @@ fn checked_len2(name: &'static str, a: usize, b: usize) -> Result<usize, StglmEr
 fn checked_len3(name: &'static str, a: usize, b: usize, c: usize) -> Result<usize, StglmError> {
     let ab = checked_len2(name, a, b)?;
     checked_len2(name, ab, c)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ColMajorMatrix;
+
+    #[test]
+    fn gemm_matches_expected_product() {
+        let lhs = ColMajorMatrix::from_vec(2, 3, vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0]).unwrap();
+        let rhs = ColMajorMatrix::from_vec(3, 2, vec![7.0, 9.0, 11.0, 8.0, 10.0, 12.0]).unwrap();
+
+        let out = lhs.gemm(&rhs).unwrap();
+
+        assert_eq!(out.rows(), 2);
+        assert_eq!(out.cols(), 2);
+        assert_eq!(out.as_slice(), &[58.0, 139.0, 64.0, 154.0]);
+    }
+
+    #[test]
+    fn transpose_gemm_matches_expected_product() {
+        let lhs = ColMajorMatrix::from_vec(3, 2, vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]).unwrap();
+        let rhs = ColMajorMatrix::from_vec(3, 2, vec![7.0, 8.0, 9.0, 10.0, 11.0, 12.0]).unwrap();
+
+        let out = lhs.transpose_gemm(&rhs).unwrap();
+
+        assert_eq!(out.rows(), 2);
+        assert_eq!(out.cols(), 2);
+        assert_eq!(out.as_slice(), &[50.0, 122.0, 68.0, 167.0]);
+    }
 }

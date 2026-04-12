@@ -1,6 +1,7 @@
 use crate::error::StglmError;
 use crate::linalg::{Decomposition, PivotedQr};
 use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, ProblemDims};
 use crate::workspace::WorkspaceProblem;
 
@@ -49,16 +50,80 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     opts: FitOptions,
 ) -> Result<SetupWorkspace, StglmError> {
     debug_assert_eq!(problem.c().rows(), problem.c_flat().rows());
+    stglm_debug!("build_workspace ENTRY  T={} N={} B={} K={} P={}", dims.t, dims.n, dims.b, dims.k, dims.p);
+
+    let class_sum_timer = TimingGuard::start();
+    stglm_debug!("  step 1/5: build_class_sums...");
     let active_class_blocks = active_class_blocks(labels, dims.k);
     let s_flat = build_class_sums(problem.c(), labels, dims, &active_class_blocks);
+    stglm_debug!("  step 1/5: build_class_sums DONE  S_flat={}x{}", s_flat.rows(), s_flat.cols());
+    if timing_enabled() {
+        class_sum_timer.log(
+            "setup.class_sums",
+            format!("active_classes={}", s_flat.cols()),
+        );
+    }
+
+    let qr_timer = TimingGuard::start();
+    stglm_debug!("  step 2/5: QR factorize...");
     let a = concat_x_and_s(problem.x(), &s_flat);
+    stglm_debug!("    A=[X|S] = {}x{}", a.rows(), a.cols());
+    stglm_debug!("    calling dgeqp3...");
     let qr = PivotedQr::factorize(&a, opts.rank_tol)?;
+    stglm_debug!("  step 2/5: QR DONE  rank={} rcond={:.3e}", qr.rank(), qr.rcond_estimate());
+    if timing_enabled() {
+        qr_timer.log(
+            "setup.qr_factorize",
+            format!("A={}x{} rank={}", a.rows(), a.cols(), qr.rank()),
+        );
+    }
+
+    let residual_timer = TimingGuard::start();
+    stglm_debug!("  step 3/5: residualize C...");
+    stglm_debug!("    qr.solve_many(C_flat {}x{})...", problem.c_flat().rows(), problem.c_flat().cols());
     let xc = qr.solve_many(problem.c_flat())?;
-    let v_flat = problem.c_flat().subtract(&a.gemm(&xc)?)?;
+    stglm_debug!("    solve_many DONE  xc={}x{}", xc.rows(), xc.cols());
+    stglm_debug!("    A.gemm(xc): A={}x{} * xc={}x{}...", a.rows(), a.cols(), xc.rows(), xc.cols());
+    let fitted = a.gemm(&xc)?;
+    stglm_debug!("    gemm DONE  fitted={}x{}", fitted.rows(), fitted.cols());
+    stglm_debug!("    subtract...");
+    let v_flat = problem.c_flat().subtract(&fitted)?;
+    stglm_debug!("  step 3/5: residualize DONE  V_flat={}x{}", v_flat.rows(), v_flat.cols());
+    if timing_enabled() {
+        residual_timer.log(
+            "setup.residualize_c",
+            format!(
+                "C_flat={}x{}",
+                problem.c_flat().rows(),
+                problem.c_flat().cols()
+            ),
+        );
+    }
+
+    let u_timer = TimingGuard::start();
+    stglm_debug!("  step 4/5: selected_solution_rows offset={} count={}...", problem.class_sum_offset(), s_flat.cols());
     let u_active = qr.selected_solution_rows(problem.class_sum_offset(), s_flat.cols())?;
+    stglm_debug!("    u_active={}x{}", u_active.rows(), u_active.cols());
     let u_flat = expand_class_solution_rows(dims, &active_class_blocks, &u_active)?;
+    stglm_debug!("  step 4/5: u_rows DONE  u_flat={}x{}", u_flat.rows(), u_flat.cols());
+    if timing_enabled() {
+        u_timer.log(
+            "setup.u_rows",
+            format!("u_flat={}x{}", u_flat.rows(), u_flat.cols()),
+        );
+    }
+
+    let correction_timer = TimingGuard::start();
+    stglm_debug!("  step 5/5: build_trial_corrections N={}...", dims.n);
     let (r_blocks, valid) =
         build_trial_corrections(problem.c(), labels, dims, opts, &u_flat, &v_flat)?;
+    stglm_debug!("  step 5/5: corrections DONE  valid={}/{}", valid.iter().filter(|&&ok| ok).count(), dims.n);
+    if timing_enabled() {
+        correction_timer.log(
+            "setup.trial_corrections",
+            format!("valid_trials={}", valid.iter().filter(|&&ok| ok).count()),
+        );
+    }
     let diagnostics = FitDiagnostics {
         invalid_trial_count: valid.iter().filter(|&&ok| !ok).count(),
         rank: qr.rank(),
@@ -177,6 +242,9 @@ fn build_trial_corrections(
     let mut valid = vec![false; dims.n];
 
     for (trial, valid_trial) in valid.iter_mut().enumerate() {
+        if trial % 50 == 0 {
+            stglm_debug!("    trial_corrections: trial {}/{}", trial, dims.n);
+        }
         let class = labels[trial] as usize;
         let u_class = u_flat.block(class * dims.b, dims.b);
         let c_trial = trial_basis_matrix(c, trial);
@@ -199,6 +267,7 @@ fn build_trial_corrections(
             *valid_trial = true;
         }
     }
+    stglm_debug!("    trial_corrections: all {} trials done", dims.n);
 
     Ok((r_blocks, valid))
 }

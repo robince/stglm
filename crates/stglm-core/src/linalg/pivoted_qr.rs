@@ -1,6 +1,58 @@
 use crate::error::StglmError;
 use crate::linalg::Decomposition;
 use crate::matrix::ColMajorMatrix;
+use crate::timing::stglm_debug;
+
+// ---------------------------------------------------------------------------
+// Fortran LAPACK externs (used when stglm_matlab_blas is set, i.e. linking
+// against MATLAB's libmwlapack instead of OpenBLAS's LAPACKE).
+//
+// MATLAB R2021b+ uses ILP64: all integer arguments are mwSignedIndex
+// (ptrdiff_t = 64-bit on 64-bit platforms), NOT 32-bit int.
+// ---------------------------------------------------------------------------
+#[cfg(stglm_matlab_blas)]
+type MwSignedIndex = isize;
+
+#[cfg(stglm_matlab_blas)]
+unsafe extern "C" {
+    fn dgeqp3_(
+        m: *const MwSignedIndex,
+        n: *const MwSignedIndex,
+        a: *mut f64,
+        lda: *const MwSignedIndex,
+        jpvt: *mut MwSignedIndex,
+        tau: *mut f64,
+        work: *mut f64,
+        lwork: *const MwSignedIndex,
+        info: *mut MwSignedIndex,
+    );
+    fn dormqr_(
+        side: *const u8,
+        trans: *const u8,
+        m: *const MwSignedIndex,
+        n: *const MwSignedIndex,
+        k: *const MwSignedIndex,
+        a: *const f64,
+        lda: *const MwSignedIndex,
+        tau: *const f64,
+        c: *mut f64,
+        ldc: *const MwSignedIndex,
+        work: *mut f64,
+        lwork: *const MwSignedIndex,
+        info: *mut MwSignedIndex,
+    );
+    fn dorgqr_(
+        m: *const MwSignedIndex,
+        n: *const MwSignedIndex,
+        k: *const MwSignedIndex,
+        a: *mut f64,
+        lda: *const MwSignedIndex,
+        tau: *const f64,
+        work: *mut f64,
+        lwork: *const MwSignedIndex,
+        info: *mut MwSignedIndex,
+    );
+}
 
 pub struct PivotedQr {
     original: ColMajorMatrix,
@@ -30,17 +82,20 @@ impl PivotedQr {
         let mut qr_factors = ColMajorMatrix::from_vec(a.rows(), a.cols(), a.as_slice().to_vec())?;
         let mut jpvt = vec![0_i32; a.cols()];
         let mut tau = vec![0.0; a.rows().min(a.cols())];
-        let info = unsafe {
-            lapacke::dgeqp3(
-                lapacke::Layout::ColumnMajor,
-                rows,
-                cols,
-                qr_factors.as_mut_slice(),
-                lda,
-                &mut jpvt,
-                &mut tau,
-            )
-        };
+        stglm_debug!(
+            "    PivotedQr::factorize calling dgeqp3 {}x{}...",
+            rows,
+            cols
+        );
+        let info = call_dgeqp3(
+            rows,
+            cols,
+            qr_factors.as_mut_slice(),
+            lda,
+            &mut jpvt,
+            &mut tau,
+        );
+        stglm_debug!("    dgeqp3 returned info={}", info);
         if info != 0 {
             return Err(StglmError::ShapeMismatch {
                 name: "A factorization",
@@ -79,6 +134,13 @@ impl PivotedQr {
         row_offset: usize,
         row_count: usize,
     ) -> Result<ColMajorMatrix, StglmError> {
+        stglm_debug!(
+            "    selected_solution_rows ENTRY  offset={} count={} rank={} cols={}",
+            row_offset,
+            row_count,
+            self.rank,
+            self.original.cols()
+        );
         if self.rank < self.original.cols() {
             return Err(StglmError::ShapeMismatch {
                 name: "selected solution rows",
@@ -140,21 +202,25 @@ impl PivotedQr {
         let rhs_cols = as_lapack_int(rhs.cols(), "rhs cols")?;
         let qr_rows = as_lapack_int(self.qr_factors.rows(), "qr lda")?;
         let reflector_count = as_lapack_int(self.tau.len(), "reflector count")?;
-        let info = unsafe {
-            lapacke::dormqr(
-                lapacke::Layout::ColumnMajor,
-                b'L',
-                b'T',
-                rhs_rows,
-                rhs_cols,
-                reflector_count,
-                self.qr_factors.as_slice(),
-                qr_rows,
-                &self.tau,
-                rhs.as_mut_slice(),
-                rhs_rows,
-            )
-        };
+        stglm_debug!(
+            "      calling dormqr (Q^T * rhs) rhs={}x{} reflectors={}...",
+            rhs_rows,
+            rhs_cols,
+            reflector_count
+        );
+        let info = call_dormqr(
+            b'L',
+            b'T',
+            rhs_rows,
+            rhs_cols,
+            reflector_count,
+            self.qr_factors.as_slice(),
+            qr_rows,
+            &self.tau,
+            rhs.as_mut_slice(),
+            rhs_rows,
+        );
+        stglm_debug!("      dormqr returned info={}", info);
         if info != 0 {
             return Err(StglmError::ShapeMismatch {
                 name: "apply_qt",
@@ -176,17 +242,21 @@ impl PivotedQr {
         let q_cols = as_lapack_int(q.cols(), "Q cols")?;
         let q_lda = q_rows;
         let reflector_count = as_lapack_int(self.tau.len(), "reflector count")?;
-        let info = unsafe {
-            lapacke::dorgqr(
-                lapacke::Layout::ColumnMajor,
-                q_rows,
-                q_cols,
-                reflector_count,
-                q.as_mut_slice(),
-                q_lda,
-                &self.tau,
-            )
-        };
+        stglm_debug!(
+            "      calling dorgqr (explicit Q) {}x{} reflectors={}...",
+            q_rows,
+            q_cols,
+            reflector_count
+        );
+        let info = call_dorgqr(
+            q_rows,
+            q_cols,
+            reflector_count,
+            q.as_mut_slice(),
+            q_lda,
+            &self.tau,
+        );
+        stglm_debug!("      dorgqr returned info={}", info);
         if info != 0 {
             return Err(StglmError::ShapeMismatch {
                 name: "explicit_q",
@@ -200,6 +270,12 @@ impl PivotedQr {
 
 impl Decomposition for PivotedQr {
     fn solve_many(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+        stglm_debug!(
+            "    solve_many ENTRY  rhs={}x{} rank={}",
+            rhs.rows(),
+            rhs.cols(),
+            self.rank
+        );
         if rhs.rows() != self.original.rows() {
             return Err(StglmError::ShapeMismatch {
                 name: "least squares rhs",
@@ -213,19 +289,24 @@ impl Decomposition for PivotedQr {
             });
         }
 
+        stglm_debug!("      cloning rhs and applying Q^T (dormqr)...");
         let mut qt_rhs = rhs.clone();
         self.apply_qt(&mut qt_rhs)?;
+        stglm_debug!("      Q^T applied OK");
 
         let mut pivoted = ColMajorMatrix::zeros(self.original.cols(), rhs.cols())?;
         if self.rank == 0 {
+            stglm_debug!("    solve_many EXIT (rank=0, returning zeros)");
             return Ok(pivoted);
         }
 
+        stglm_debug!("      solve_upper_triangular rank={}...", self.rank);
         let mut coeffs = qt_rhs.top_rows(self.rank);
         coeffs.solve_upper_triangular_in_place(
             &leading_square(&self.qr_factors, self.rank),
             self.rank,
         )?;
+        stglm_debug!("      triangular solve DONE, applying permutation...");
         for col in 0..coeffs.cols() {
             let src_offset = col * coeffs.rows();
             let dst_offset = col * pivoted.rows();
@@ -233,6 +314,11 @@ impl Decomposition for PivotedQr {
                 .copy_from_slice(&coeffs.as_slice()[src_offset..src_offset + self.rank]);
         }
         pivoted.apply_inverse_permutation(&self.jpvt);
+        stglm_debug!(
+            "    solve_many EXIT  result={}x{}",
+            pivoted.rows(),
+            pivoted.cols()
+        );
         Ok(pivoted)
     }
 
@@ -250,6 +336,200 @@ impl Decomposition for PivotedQr {
         self.rcond_estimate
     }
 }
+
+// ---------------------------------------------------------------------------
+// LAPACK dispatch: LAPACKE (OpenBLAS) or Fortran LAPACK (MATLAB)
+// ---------------------------------------------------------------------------
+
+#[cfg(not(stglm_matlab_blas))]
+fn call_dgeqp3(
+    rows: i32,
+    cols: i32,
+    a: &mut [f64],
+    lda: i32,
+    jpvt: &mut [i32],
+    tau: &mut [f64],
+) -> i32 {
+    unsafe {
+        lapacke::dgeqp3(
+            lapacke::Layout::ColumnMajor,
+            rows,
+            cols,
+            a,
+            lda,
+            jpvt,
+            tau,
+        )
+    }
+}
+
+#[cfg(stglm_matlab_blas)]
+fn call_dgeqp3(
+    rows: i32,
+    cols: i32,
+    a: &mut [f64],
+    lda: i32,
+    jpvt: &mut [i32],
+    tau: &mut [f64],
+) -> i32 {
+    let m = rows as MwSignedIndex;
+    let n = cols as MwSignedIndex;
+    let ld = lda as MwSignedIndex;
+    let mut info: MwSignedIndex = 0;
+
+    // jpvt must be MwSignedIndex for ILP64
+    let mut jpvt64: Vec<MwSignedIndex> = jpvt.iter().map(|&v| v as MwSignedIndex).collect();
+
+    // Workspace query
+    let mut work_size: f64 = 0.0;
+    let lwork_query: MwSignedIndex = -1;
+    unsafe {
+        dgeqp3_(
+            &m, &n, a.as_mut_ptr(), &ld,
+            jpvt64.as_mut_ptr(), tau.as_mut_ptr(),
+            &mut work_size as *mut f64, &lwork_query, &mut info,
+        );
+    }
+    if info != 0 {
+        return info as i32;
+    }
+    let lwork = work_size as MwSignedIndex;
+    let mut work = vec![0.0_f64; lwork as usize];
+    unsafe {
+        dgeqp3_(
+            &m, &n, a.as_mut_ptr(), &ld,
+            jpvt64.as_mut_ptr(), tau.as_mut_ptr(),
+            work.as_mut_ptr(), &lwork, &mut info,
+        );
+    }
+
+    // Copy back to i32
+    for (dst, &src) in jpvt.iter_mut().zip(jpvt64.iter()) {
+        *dst = src as i32;
+    }
+    info as i32
+}
+
+#[cfg(not(stglm_matlab_blas))]
+fn call_dormqr(
+    side: u8,
+    trans: u8,
+    m: i32,
+    n: i32,
+    k: i32,
+    a: &[f64],
+    lda: i32,
+    tau: &[f64],
+    c: &mut [f64],
+    ldc: i32,
+) -> i32 {
+    unsafe { lapacke::dormqr(lapacke::Layout::ColumnMajor, side, trans, m, n, k, a, lda, tau, c, ldc) }
+}
+
+#[cfg(stglm_matlab_blas)]
+fn call_dormqr(
+    side: u8,
+    trans: u8,
+    m: i32,
+    n: i32,
+    k: i32,
+    a: &[f64],
+    lda: i32,
+    tau: &[f64],
+    c: &mut [f64],
+    ldc: i32,
+) -> i32 {
+    let m64 = m as MwSignedIndex;
+    let n64 = n as MwSignedIndex;
+    let k64 = k as MwSignedIndex;
+    let lda64 = lda as MwSignedIndex;
+    let ldc64 = ldc as MwSignedIndex;
+    let mut info: MwSignedIndex = 0;
+
+    // Workspace query
+    let mut work_size: f64 = 0.0;
+    let lwork_query: MwSignedIndex = -1;
+    unsafe {
+        dormqr_(
+            &side, &trans,
+            &m64, &n64, &k64,
+            a.as_ptr(), &lda64, tau.as_ptr(),
+            c.as_mut_ptr(), &ldc64,
+            &mut work_size as *mut f64, &lwork_query, &mut info,
+        );
+    }
+    if info != 0 {
+        return info as i32;
+    }
+    let lwork = work_size as MwSignedIndex;
+    let mut work = vec![0.0_f64; lwork as usize];
+    unsafe {
+        dormqr_(
+            &side, &trans,
+            &m64, &n64, &k64,
+            a.as_ptr(), &lda64, tau.as_ptr(),
+            c.as_mut_ptr(), &ldc64,
+            work.as_mut_ptr(), &lwork, &mut info,
+        );
+    }
+    info as i32
+}
+
+#[cfg(not(stglm_matlab_blas))]
+fn call_dorgqr(
+    m: i32,
+    n: i32,
+    k: i32,
+    a: &mut [f64],
+    lda: i32,
+    tau: &[f64],
+) -> i32 {
+    unsafe { lapacke::dorgqr(lapacke::Layout::ColumnMajor, m, n, k, a, lda, tau) }
+}
+
+#[cfg(stglm_matlab_blas)]
+fn call_dorgqr(
+    m: i32,
+    n: i32,
+    k: i32,
+    a: &mut [f64],
+    lda: i32,
+    tau: &[f64],
+) -> i32 {
+    let m64 = m as MwSignedIndex;
+    let n64 = n as MwSignedIndex;
+    let k64 = k as MwSignedIndex;
+    let lda64 = lda as MwSignedIndex;
+    let mut info: MwSignedIndex = 0;
+
+    // Workspace query
+    let mut work_size: f64 = 0.0;
+    let lwork_query: MwSignedIndex = -1;
+    unsafe {
+        dorgqr_(
+            &m64, &n64, &k64,
+            a.as_mut_ptr(), &lda64, tau.as_ptr(),
+            &mut work_size as *mut f64, &lwork_query, &mut info,
+        );
+    }
+    if info != 0 {
+        return info as i32;
+    }
+    let lwork = work_size as MwSignedIndex;
+    let mut work = vec![0.0_f64; lwork as usize];
+    unsafe {
+        dorgqr_(
+            &m64, &n64, &k64,
+            a.as_mut_ptr(), &lda64, tau.as_ptr(),
+            work.as_mut_ptr(), &lwork, &mut info,
+        );
+    }
+    info as i32
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
 
 fn leading_square(matrix: &ColMajorMatrix, rank: usize) -> ColMajorMatrix {
     let mut out = ColMajorMatrix::zeros(rank, rank).expect("matrix shape is valid");

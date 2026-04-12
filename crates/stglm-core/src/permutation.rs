@@ -48,6 +48,7 @@ struct PermutationRange {
 
 struct OpenBlasGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
+    #[cfg_attr(not(stglm_has_openblas), allow(dead_code))]
     previous: c_int,
 }
 

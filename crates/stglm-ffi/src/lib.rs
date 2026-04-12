@@ -373,8 +373,8 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     )
     .map_err(map_core_error)?;
 
-    let result =
-        fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
+    let result = fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core)
+        .map_err(map_core_error)?;
     if result.betas.len() != out_len {
         return Err(STGLM_STATUS_INTERNAL_ERROR);
     }
@@ -383,7 +383,6 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     if !args.out_diag.is_null() {
         write_diag(args.out_diag, map_diag(&result.diagnostics));
     }
-
     Ok(())
 }
 

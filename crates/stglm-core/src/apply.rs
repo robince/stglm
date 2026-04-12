@@ -1,6 +1,7 @@
 use crate::error::StglmError;
 use crate::matrix::ColMajorMatrix;
 use crate::setup::SetupWorkspace;
+use crate::timing::stglm_debug;
 use crate::types::{FitDiagnostics, ProblemDims};
 
 pub(crate) fn apply_workspace_into(
@@ -27,10 +28,23 @@ pub(crate) fn apply_workspace_into(
         });
     }
 
+    stglm_debug!(
+        "apply ENTRY  N={} B={} V={} chunk_size={} u_flat={}x{} v_flat={}x{}",
+        dims.n, dims.b, dims.v, voxel_chunk_size,
+        workspace.u_flat().rows(), workspace.u_flat().cols(),
+        workspace.v_flat().rows(), workspace.v_flat().cols()
+    );
+    let n_chunks = (dims.v + voxel_chunk_size - 1) / voxel_chunk_size;
     out_betas.fill(f64::NAN);
     for (chunk_index, y_chunk) in y.column_chunks(voxel_chunk_size).into_iter().enumerate() {
+        stglm_debug!(
+            "  apply chunk {}/{}: y_chunk={}x{}, u_flat.gemm...",
+            chunk_index + 1, n_chunks, y_chunk.rows(), y_chunk.cols()
+        );
         let u_proj = workspace.u_flat().gemm(&y_chunk)?;
+        stglm_debug!("    u_proj DONE {}x{}, v_flat.transpose_gemm...", u_proj.rows(), u_proj.cols());
         let p_flat = workspace.v_flat().transpose_gemm(&y_chunk)?;
+        stglm_debug!("    p_flat DONE {}x{}, accumulating trials...", p_flat.rows(), p_flat.cols());
         let u_proj_rows = u_proj.rows();
         let p_flat_rows = p_flat.rows();
         let u_proj_data = u_proj.as_slice();
@@ -60,6 +74,7 @@ pub(crate) fn apply_workspace_into(
         }
     }
 
+    stglm_debug!("apply DONE  all chunks processed");
     Ok(FitDiagnostics {
         invalid_trial_count: workspace.valid().iter().filter(|&&ok| !ok).count(),
         rank: workspace.diagnostics().rank,

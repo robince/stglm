@@ -4,8 +4,13 @@ releaseDir = fullfile(root, 'target', 'release');
 includeDir = fullfile(root, 'crates', 'stglm-ffi', 'include');
 sourceFile = fullfile(root, 'matlab', 'src', 'stglm_fit_mex.cpp');
 permSourceFile = fullfile(root, 'matlab', 'src', 'stglm_perm_mex.cpp');
-openblasLibDir = findOpenBlasLibDir();
 cargoExe = findCargoExecutable();
+
+% Build the Rust library using MATLAB's own BLAS/LAPACK (libmwblas,
+% libmwlapack) instead of OpenBLAS. This avoids BLAS symbol conflicts
+% that cause crashes when OpenBLAS coexists with MATLAB's MKL.
+setenv('STGLM_MATLAB_BLAS', '1');
+restoreMatlabBlas = onCleanup(@() setenv('STGLM_MATLAB_BLAS', ''));  %#ok<NASGU>
 
 if ~isfile(sourceFile)
     error('build_mex:missingSources', 'Expected MEX source at %s.', sourceFile);
@@ -38,14 +43,18 @@ if strlength(libFile) == 0
     error('build_mex:missingLibrary', 'Could not find stglm_ffi static library under %s.', releaseDir);
 end
 
+% Link against MATLAB's own BLAS/LAPACK instead of OpenBLAS.
+% With STGLM_MATLAB_BLAS the Rust code calls Fortran LAPACK symbols
+% (dgeqp3_, dormqr_, dorgqr_) and cblas_dgemm directly — all resolved
+% from libmwblas and libmwlapack at link time.
 baseMexArgs = { ...
     'LINKEXPORTCPP=', ...
     '-R2018a', ...
     '-outdir', fullfile(root, 'matlab'), ...
     ['-I', includeDir], ...
     char(libFile), ...
-    ['-L', char(openblasLibDir)], ...
-    '-lopenblas' ...
+    '-lmwblas', ...
+    '-lmwlapack' ...
 };
 
 if ismac
@@ -83,59 +92,6 @@ for idx = 1:numel(patterns)
 end
 
 libFile = "";
-end
-
-function libDir = findOpenBlasLibDir()
-openblasRoot = getenv('OPENBLAS_DIR');
-if ~isempty(openblasRoot) && isfolder(openblasRoot)
-    candidate = fullfile(openblasRoot, 'lib');
-    if isfolder(candidate) && hasOpenBlasLibraryFiles(candidate)
-        libDir = string(candidate);
-        return;
-    end
-    if hasOpenBlasLibraryFiles(openblasRoot)
-        libDir = string(openblasRoot);
-        return;
-    end
-end
-
-configuredLibDir = getenv('OPENBLAS_LIB_DIR');
-if ~isempty(configuredLibDir) && isfolder(configuredLibDir) && hasOpenBlasLibraryFiles(configuredLibDir)
-    libDir = string(configuredLibDir);
-    return;
-end
-
-if ispc
-    userProfile = getenv('USERPROFILE');
-    candidates = {
-        fullfile(userProfile, 'scoop', 'apps', 'openblas', 'current', 'lib')
-        fullfile(userProfile, 'vcpkg', 'installed', 'x64-windows', 'lib')
-        'C:\OpenBLAS\lib'
-        'C:\msys64\mingw64\lib'
-    };
-elseif ismac
-    candidates = {
-        '/opt/homebrew/opt/openblas/lib'
-        '/usr/local/opt/openblas/lib'
-    };
-else
-    candidates = {
-        '/usr/local/lib'
-        '/usr/lib/x86_64-linux-gnu'
-        '/usr/lib64'
-    };
-end
-
-for idx = 1:numel(candidates)
-    if isfolder(candidates{idx}) && hasOpenBlasLibraryFiles(candidates{idx})
-        libDir = string(candidates{idx});
-        return;
-    end
-end
-
-error('build_mex:missingOpenBlas', ...
-    ['Could not locate OpenBLAS library directory. Set OPENBLAS_DIR to the OpenBLAS root ', ...
-     '(or OPENBLAS_LIB_DIR to the directory containing the OpenBLAS library files).']);
 end
 
 function cargoExe = findCargoExecutable()
@@ -183,15 +139,4 @@ end
 error('build_mex:missingCargo', ...
     ['Could not locate cargo. Set the CARGO environment variable or install Rust so ', ...
      'cargo is available at ~/.cargo/bin/cargo or a standard system path.']);
-end
-
-function yes = hasOpenBlasLibraryFiles(libDir)
-if ~isfolder(libDir)
-    yes = false;
-    return;
-end
-
-entries = dir(fullfile(libDir, '*openblas*'));
-entries = entries(~[entries.isdir]);
-yes = ~isempty(entries);
 end

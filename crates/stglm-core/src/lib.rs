@@ -8,6 +8,7 @@ mod npy;
 pub mod permutation;
 pub(crate) mod scalar;
 pub(crate) mod setup;
+pub(crate) mod timing;
 pub mod types;
 pub(crate) mod workspace;
 

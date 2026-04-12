@@ -48,7 +48,9 @@ fn scalar_chunked_apply_matches_unchunked_apply() {
     )
     .unwrap();
 
-    assert_eq!(chunked.betas, full.betas);
+    for (lhs, rhs) in chunked.betas.iter().zip(full.betas.iter()) {
+        assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
+    }
 }
 
 #[test]

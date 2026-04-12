@@ -3,10 +3,21 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(stglm_has_openblas)");
+    println!("cargo:rustc-check-cfg=cfg(stglm_matlab_blas)");
     println!("cargo:rerun-if-env-changed=OPENBLAS_DIR");
+    println!("cargo:rerun-if-env-changed=STGLM_MATLAB_BLAS");
     println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PYTHON_STATIC_OPENBLAS_MACOS");
     println!("cargo:rerun-if-changed=/opt/homebrew/opt/openblas/lib");
     println!("cargo:rerun-if-changed=/usr/local/opt/openblas/lib");
+
+    // When STGLM_MATLAB_BLAS=1, link against MATLAB's libmwblas/libmwlapack
+    // instead of OpenBLAS. The MEX linker provides these libraries; we just
+    // enable the cfg flag so the Rust code uses cblas_dgemm and Fortran
+    // LAPACK calls (dgeqp3_, dormqr_, dorgqr_) instead of LAPACKE wrappers.
+    if env::var_os("STGLM_MATLAB_BLAS").is_some() {
+        println!("cargo:rustc-cfg=stglm_matlab_blas");
+        return;
+    }
 
     let Some(root) = openblas_root() else {
         return;

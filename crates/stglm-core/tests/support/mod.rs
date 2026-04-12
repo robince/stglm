@@ -43,6 +43,16 @@ pub fn benchmark_fixture_b3() -> Fixture {
 }
 
 #[allow(dead_code)]
+pub fn long_t_fixture_b1() -> Fixture {
+    long_t_fixture(10_800, 469, 1, 8, 512)
+}
+
+#[allow(dead_code)]
+pub fn long_t_fixture_b1_small_v() -> Fixture {
+    long_t_fixture(10_800, 469, 1, 8, 64)
+}
+
+#[allow(dead_code)]
 pub fn empty_class_fixture() -> Fixture {
     let mut fixture = synthetic_fixture(32, 8, 1, 3, 16);
     fixture.labels = vec![0, 1, 0, 1, 0, 1, 0, 1];
@@ -226,6 +236,72 @@ fn synthetic_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixtur
         opts: FitOptions {
             rank_tol: 1e-10,
             voxel_chunk_size: 128,
+        },
+    }
+}
+
+fn long_t_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixture {
+    let mut x_data = vec![0.0; t * 5];
+    for row in 0..t {
+        let time = row as f64 / t as f64;
+        x_data[row] = 1.0;
+        x_data[t + row] = time;
+        x_data[2 * t + row] = (2.0 * std::f64::consts::PI * time).sin();
+        x_data[3 * t + row] = (2.0 * std::f64::consts::PI * time).cos();
+        x_data[4 * t + row] = if row % 2 == 0 { 1.0 } else { -1.0 };
+    }
+    let x = ColMajorMatrix::from_vec(t, 5, x_data).unwrap();
+
+    let support = 24usize;
+    let mut c_data = vec![0.0; t * n * b];
+    for trial in 0..n {
+        for basis in 0..b {
+            let col = trial * b + basis;
+            let start = (trial * 23 + basis * 7) % (t - support);
+            for offset in 0..support {
+                let row = start + offset;
+                let rise = (offset + 1) as f64 / support as f64;
+                let fall = (support - offset) as f64 / support as f64;
+                c_data[col * t + row] = rise.min(fall) + 0.05 * basis as f64;
+            }
+        }
+    }
+    let c = ColMajorTensor3::from_vec(t, n, b, c_data).unwrap();
+
+    let labels = (0..n).map(|trial| (trial % k) as i32).collect::<Vec<_>>();
+
+    let mut y_data = vec![0.0; t * v];
+    for voxel in 0..v {
+        let voxel_scale = 1.0 + voxel as f64 / v as f64;
+        for row in 0..t {
+            let time = row as f64 / t as f64;
+            let signal = 0.1 * voxel_scale
+                + 0.02 * row as f64 / t as f64
+                + 0.03 * (6.0 * std::f64::consts::PI * time).sin()
+                + 0.02 * (3.0 * std::f64::consts::PI * time).cos();
+            y_data[voxel * t + row] = signal;
+        }
+    }
+    let y = ColMajorMatrix::from_vec(t, v, y_data).unwrap();
+
+    let dims = ProblemDims {
+        t,
+        p: 5,
+        n,
+        b,
+        k,
+        v,
+    };
+
+    Fixture {
+        x,
+        c,
+        labels,
+        y,
+        dims,
+        opts: FitOptions {
+            rank_tol: 1e-10,
+            voxel_chunk_size: 256,
         },
     }
 }
