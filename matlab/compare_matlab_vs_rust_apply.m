@@ -1,6 +1,6 @@
 %% compare_matlab_vs_rust_apply.m
 % Compare the current MATLAB baseline, the current Rust/MEX stglm path,
-% and two MATLAB prepared apply variants on a single real session:
+% and three MATLAB apply variants on a single real session:
 %
 %   1. Current MATLAB baseline
 %      - build N per-trial pseudoinverse rows
@@ -10,17 +10,23 @@
 %      - stglm_fit for observed fits
 %      - stglm_prepare_permutation_fit(...).fit(labels) for permutations
 %
-%   3. MATLAB hybrid prepared apply
+%   3. MATLAB dense apply
+%      - shared setup on A = [X | S] via column-pivoted QR
+%      - class term via U * Y
+%      - correction term via V' * Y
+%
+%   4. MATLAB semi-reduced apply
 %      - shared setup on A = [X | S] via column-pivoted QR
 %      - class term via U * Y using class rows of pinv(A)
 %      - correction term via C'Y - XC' * (A'Y)
 %
-%   4. MATLAB fully reduced prepared apply
+%   5. MATLAB fully reduced apply
 %      - shared setup on A = [X | S] via column-pivoted QR
 %      - class term from coeff_y = (A'A)^(-1) * (A'Y), derived from A'Y
 %      - correction term via C'Y - XC' * (A'Y)
 %
-% The hybrid path mirrors the earlier Rust prepared implementation.
+% The dense path mirrors Rust's non-reduced apply logic.
+% The semi-reduced path mirrors the earlier Rust prepared implementation.
 % The fully reduced path mirrors the current Rust reduced apply logic.
 % The MATLAB setup uses column-pivoted QR (matching Rust's dgeqp3) instead
 % of the SVD-based pinv, which was numerically equivalent but algorithmically
@@ -183,37 +189,56 @@ fprintf('  Reduced diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n\n', ...
     diag_stglm_reduced.invalid_trial_count, diag_stglm_reduced.rank, diag_stglm_reduced.rcond_estimate);
 
 %% =========================================================================
-%% PHASE 4 (timed): MATLAB prepared apply variants — observed fit
+%% PHASE 4 (timed): MATLAB apply variants — observed fit
 %% =========================================================================
-matlab_cache = prepare_full_cache(X_stglm, C_stglm, Y, voxel_chunk_size);
 S = build_class_sums(C_stglm, label_idx_obs, n_dirs);
 setup = setup_full_pinv(X_stglm, S, C_stglm, rank_tol, size(X_stglm, 2), label_idx_obs);
-matlab_betas_hybrid = apply_full_hybrid_reduced(setup, Y, matlab_cache, label_idx_obs, n_dirs, size(X_stglm, 2), voxel_chunk_size);
+matlab_betas_dense = apply_full_dense(setup, Y, label_idx_obs, voxel_chunk_size);
+matlab_cache = prepare_full_cache(X_stglm, C_stglm, Y, voxel_chunk_size);
+matlab_betas_semi_reduced = apply_full_semi_reduced(setup, Y, matlab_cache, label_idx_obs, n_dirs, size(X_stglm, 2), voxel_chunk_size);
 matlab_betas_reduced = apply_full_reduced(setup, matlab_cache, label_idx_obs, n_dirs, size(X_stglm, 2), voxel_chunk_size);
 
-fprintf('--- Phase 4: MATLAB prepared apply, observed fit ---\n');
+fprintf('--- Phase 4: MATLAB apply variants, observed fit ---\n');
 
-t_matlab_hybrid = zeros(n_timing_runs, 1);
+t_matlab_dense = zeros(n_timing_runs, 1);
+t_matlab_semi_reduced = zeros(n_timing_runs, 1);
 t_matlab_reduced = zeros(n_timing_runs, 1);
 
 for run_idx = 1:n_timing_runs
-    tic_total = tic;
-    matlab_cache = prepare_full_cache(X_stglm, C_stglm, Y, voxel_chunk_size);
+    % Class sums, QR setup, U rows, V, and scalar corrections are shared by
+    % all three MATLAB variants.
+    tic_setup = tic;
     S = build_class_sums(C_stglm, label_idx_obs, n_dirs);
     setup = setup_full_pinv(X_stglm, S, C_stglm, rank_tol, size(X_stglm, 2), label_idx_obs);
-    matlab_betas_hybrid = apply_full_hybrid_reduced(setup, Y, matlab_cache, label_idx_obs, n_dirs, size(X_stglm, 2), voxel_chunk_size);
-    t_matlab_hybrid(run_idx) = toc(tic_total);
-    fprintf('  Hybrid run %d: %.2f s\n', run_idx, t_matlab_hybrid(run_idx));
+    t_setup = toc(tic_setup);
 
-    tic_total = tic;
+    tic_apply = tic;
+    matlab_betas_dense = apply_full_dense(setup, Y, label_idx_obs, voxel_chunk_size);
+    t_dense_apply = toc(tic_apply);
+    t_matlab_dense(run_idx) = t_setup + t_dense_apply;
+    fprintf('  Dense run %d: %.2f s  (setup %.2f s + apply %.2f s)\n', ...
+        run_idx, t_matlab_dense(run_idx), t_setup, t_dense_apply);
+
+    tic_cache = tic;
     matlab_cache = prepare_full_cache(X_stglm, C_stglm, Y, voxel_chunk_size);
-    S = build_class_sums(C_stglm, label_idx_obs, n_dirs);
-    setup = setup_full_pinv(X_stglm, S, C_stglm, rank_tol, size(X_stglm, 2), label_idx_obs);
+    t_cache = toc(tic_cache);
+
+    tic_apply = tic;
+    matlab_betas_semi_reduced = apply_full_semi_reduced(setup, Y, matlab_cache, label_idx_obs, n_dirs, size(X_stglm, 2), voxel_chunk_size);
+    t_semi_apply = toc(tic_apply);
+    t_matlab_semi_reduced(run_idx) = t_setup + t_cache + t_semi_apply;
+    fprintf('  Semi-reduced run %d: %.2f s  (setup %.2f s + cache %.2f s + apply %.2f s)\n', ...
+        run_idx, t_matlab_semi_reduced(run_idx), t_setup, t_cache, t_semi_apply);
+
+    tic_apply = tic;
     matlab_betas_reduced = apply_full_reduced(setup, matlab_cache, label_idx_obs, n_dirs, size(X_stglm, 2), voxel_chunk_size);
-    t_matlab_reduced(run_idx) = toc(tic_total);
-    fprintf('  Reduced run %d: %.2f s\n', run_idx, t_matlab_reduced(run_idx));
+    t_reduced_apply = toc(tic_apply);
+    t_matlab_reduced(run_idx) = t_setup + t_cache + t_reduced_apply;
+    fprintf('  Reduced run %d: %.2f s  (setup %.2f s + cache %.2f s + apply %.2f s)\n', ...
+        run_idx, t_matlab_reduced(run_idx), t_setup, t_cache, t_reduced_apply);
 end
-fprintf('  Hybrid mean: %.2f s  Std: %.2f s\n', mean(t_matlab_hybrid), std(t_matlab_hybrid));
+fprintf('  Dense mean: %.2f s  Std: %.2f s\n', mean(t_matlab_dense), std(t_matlab_dense));
+fprintf('  Semi-reduced mean: %.2f s  Std: %.2f s\n', mean(t_matlab_semi_reduced), std(t_matlab_semi_reduced));
 fprintf('  Reduced mean: %.2f s  Std: %.2f s\n', mean(t_matlab_reduced), std(t_matlab_reduced));
 fprintf('  Diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n\n', ...
     sum(~setup.valid), setup.diagnostics.rank, setup.diagnostics.rcond_estimate);
@@ -224,12 +249,14 @@ fprintf('  Diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n\n', ...
 fprintf('--- Beta comparison (observed, canonical 1-beta) ---\n');
 
 stglm_betas          = squeeze(betas_stglm(:, 1, :));
-matlab_hybrid_betas  = double(matlab_betas_hybrid);
+matlab_dense_betas   = double(matlab_betas_dense);
+matlab_semi_reduced_betas  = double(matlab_betas_semi_reduced);
 matlab_reduced_betas = double(matlab_betas_reduced);
 
 valid_voxels = all(isfinite(current_betas), 1) ...
     & all(isfinite(stglm_betas), 1) ...
-    & all(isfinite(matlab_hybrid_betas), 1) ...
+    & all(isfinite(matlab_dense_betas), 1) ...
+    & all(isfinite(matlab_semi_reduced_betas), 1) ...
     & all(isfinite(matlab_reduced_betas), 1);
 n_valid = nnz(valid_voxels);
 fprintf('  Valid voxels: %d / %d\n', n_valid, n_voxels);
@@ -238,12 +265,14 @@ if n_valid > 0
     cur_v = current_betas(:, valid_voxels);
     stg_v = stglm_betas(:, valid_voxels);
     stg_r = squeeze(betas_stglm_reduced(:, 1, valid_voxels));
-    mat_h = matlab_hybrid_betas(:, valid_voxels);
+    mat_d = matlab_dense_betas(:, valid_voxels);
+    mat_s = matlab_semi_reduced_betas(:, valid_voxels);
     mat_r = matlab_reduced_betas(:, valid_voxels);
 
     print_beta_compare('Rust stglm dense', cur_v, stg_v);
     print_beta_compare('Rust stglm reduced', cur_v, stg_r);
-    print_beta_compare('MATLAB hybrid', cur_v, mat_h);
+    print_beta_compare('MATLAB dense', cur_v, mat_d);
+    print_beta_compare('MATLAB semi-reduced', cur_v, mat_s);
     print_beta_compare('MATLAB reduced', cur_v, mat_r);
     fprintf('\n');
 end
@@ -311,7 +340,7 @@ fprintf('--- Phase 7: MATLAB prepared apply, %d permutations ---\n', n_perms);
 matlab_cache_warmup = prepare_full_cache(X_stglm, C_stglm, Y, voxel_chunk_size);
 S_warmup = build_class_sums(C_stglm, double(perm_labelings(:, 1)) + 1, n_dirs);
 setup_warmup = setup_full_pinv(X_stglm, S_warmup, C_stglm, rank_tol, size(X_stglm, 2), double(perm_labelings(:, 1)) + 1);
-apply_full_hybrid_reduced(setup_warmup, Y, matlab_cache_warmup, double(perm_labelings(:, 1)) + 1, n_dirs, size(X_stglm, 2), voxel_chunk_size);
+apply_full_semi_reduced(setup_warmup, Y, matlab_cache_warmup, double(perm_labelings(:, 1)) + 1, n_dirs, size(X_stglm, 2), voxel_chunk_size);
 apply_full_reduced(setup_warmup, matlab_cache_warmup, double(perm_labelings(:, 1)) + 1, n_dirs, size(X_stglm, 2), voxel_chunk_size);
 
 tic_prepare_matlab = tic;
@@ -319,11 +348,11 @@ matlab_cache = prepare_full_cache(X_stglm, C_stglm, Y, voxel_chunk_size);
 t_prepare_matlab = toc(tic_prepare_matlab);
 fprintf('  Prepare time: %.2f s  (X''Y, C''Y)\n', t_prepare_matlab);
 
-t_matlab_hybrid_perms = zeros(n_perms, 1);
+t_matlab_semi_reduced_perms = zeros(n_perms, 1);
 t_matlab_reduced_perms = zeros(n_perms, 1);
-t_matlab_hybrid_perm_build = zeros(n_perms, 1);
-t_matlab_hybrid_perm_setup = zeros(n_perms, 1);
-t_matlab_hybrid_perm_apply = zeros(n_perms, 1);
+t_matlab_semi_reduced_perm_build = zeros(n_perms, 1);
+t_matlab_semi_reduced_perm_setup = zeros(n_perms, 1);
+t_matlab_semi_reduced_perm_apply = zeros(n_perms, 1);
 t_matlab_reduced_perm_build = zeros(n_perms, 1);
 t_matlab_reduced_perm_setup = zeros(n_perms, 1);
 t_matlab_reduced_perm_apply = zeros(n_perms, 1);
@@ -340,12 +369,12 @@ for pi = 1:n_perms
     t_setup = toc(tic_setup);
 
     tic_apply = tic;
-    perm_betas_matlab_hybrid = apply_full_hybrid_reduced(setup, Y, matlab_cache, perm_label_idx, n_dirs, size(X_stglm, 2), voxel_chunk_size);
+    perm_betas_matlab_semi_reduced = apply_full_semi_reduced(setup, Y, matlab_cache, perm_label_idx, n_dirs, size(X_stglm, 2), voxel_chunk_size);
     t_apply = toc(tic_apply);
-    t_matlab_hybrid_perm_build(pi) = t_build;
-    t_matlab_hybrid_perm_setup(pi) = t_setup;
-    t_matlab_hybrid_perm_apply(pi) = t_apply;
-    t_matlab_hybrid_perms(pi) = t_build + t_setup + t_apply;
+    t_matlab_semi_reduced_perm_build(pi) = t_build;
+    t_matlab_semi_reduced_perm_setup(pi) = t_setup;
+    t_matlab_semi_reduced_perm_apply(pi) = t_apply;
+    t_matlab_semi_reduced_perms(pi) = t_build + t_setup + t_apply;
 
     tic_apply = tic;
     perm_betas_matlab_reduced = apply_full_reduced(setup, matlab_cache, perm_label_idx, n_dirs, size(X_stglm, 2), voxel_chunk_size);
@@ -355,10 +384,10 @@ for pi = 1:n_perms
     t_matlab_reduced_perm_apply(pi) = t_apply;
     t_matlab_reduced_perms(pi) = t_build + t_setup + t_apply;
 end
-fprintf('  Hybrid per-perm: %.2f ± %.2f s  Total: %.2f s  (+ %.2f s prepare)\n', ...
-    mean(t_matlab_hybrid_perms), std(t_matlab_hybrid_perms), sum(t_matlab_hybrid_perms), t_prepare_matlab);
+fprintf('  Semi-reduced per-perm: %.2f ± %.2f s  Total: %.2f s  (+ %.2f s prepare)\n', ...
+    mean(t_matlab_semi_reduced_perms), std(t_matlab_semi_reduced_perms), sum(t_matlab_semi_reduced_perms), t_prepare_matlab);
 fprintf('                   [build %.2f, setup %.2f, apply %.2f]\n', ...
-    mean(t_matlab_hybrid_perm_build), mean(t_matlab_hybrid_perm_setup), mean(t_matlab_hybrid_perm_apply));
+    mean(t_matlab_semi_reduced_perm_build), mean(t_matlab_semi_reduced_perm_setup), mean(t_matlab_semi_reduced_perm_apply));
 fprintf('  Reduced per-perm: %.2f ± %.2f s  Total: %.2f s  (+ %.2f s prepare)\n', ...
     mean(t_matlab_reduced_perms), std(t_matlab_reduced_perms), sum(t_matlab_reduced_perms), t_prepare_matlab);
 fprintf('                   [build %.2f, setup %.2f, apply %.2f]\n\n', ...
@@ -369,21 +398,21 @@ fprintf('                   [build %.2f, setup %.2f, apply %.2f]\n\n', ...
 %% =========================================================================
 fprintf('--- Permutation beta comparison (last perm) ---\n');
 perm_stglm_last          = squeeze(perm_betas_stglm(:, 1, :));
-perm_matlab_hybrid_last  = double(perm_betas_matlab_hybrid);
+perm_matlab_semi_reduced_last  = double(perm_betas_matlab_semi_reduced);
 perm_matlab_reduced_last = double(perm_betas_matlab_reduced);
 perm_cur_last            = perm_betas_current;
 
 valid_perm = all(isfinite(perm_cur_last), 1) ...
     & all(isfinite(perm_stglm_last), 1) ...
-    & all(isfinite(perm_matlab_hybrid_last), 1) ...
+    & all(isfinite(perm_matlab_semi_reduced_last), 1) ...
     & all(isfinite(perm_matlab_reduced_last), 1);
 if any(valid_perm)
     pc = perm_cur_last(:, valid_perm);
     ps = perm_stglm_last(:, valid_perm);
-    ph = perm_matlab_hybrid_last(:, valid_perm);
+    psr = perm_matlab_semi_reduced_last(:, valid_perm);
     pr = perm_matlab_reduced_last(:, valid_perm);
     print_beta_compare('Rust stglm', pc, ps);
-    print_beta_compare('MATLAB hybrid', pc, ph);
+    print_beta_compare('MATLAB semi-reduced', pc, psr);
     print_beta_compare('MATLAB reduced', pc, pr);
     fprintf('\n');
 end
@@ -396,27 +425,29 @@ fprintf('  Observed fit (%d runs):\n', n_timing_runs);
 fprintf('    Current (N pinv + GEMM):     %.2f ± %.2f s\n', mean(t_current), std(t_current));
 fprintf('    Rust stglm dense:            %.2f ± %.2f s\n', mean(t_stglm), std(t_stglm));
 fprintf('    Rust stglm reduced:          %.2f ± %.2f s\n', mean(t_stglm_reduced), std(t_stglm_reduced));
-fprintf('    MATLAB hybrid:                %.2f ± %.2f s\n', mean(t_matlab_hybrid), std(t_matlab_hybrid));
+fprintf('    MATLAB dense:                %.2f ± %.2f s\n', mean(t_matlab_dense), std(t_matlab_dense));
+fprintf('    MATLAB semi-reduced:         %.2f ± %.2f s\n', mean(t_matlab_semi_reduced), std(t_matlab_semi_reduced));
 fprintf('    MATLAB reduced:               %.2f ± %.2f s\n', mean(t_matlab_reduced), std(t_matlab_reduced));
 fprintf('    Rust dense speedup:          %.1fx\n', mean(t_current) / mean(t_stglm));
 fprintf('    Rust reduced speedup:        %.1fx\n', mean(t_current) / mean(t_stglm_reduced));
-fprintf('    MATLAB hybrid vs current:    %.1fx\n', mean(t_current) / mean(t_matlab_hybrid));
+fprintf('    MATLAB dense vs current:     %.1fx\n', mean(t_current) / mean(t_matlab_dense));
+fprintf('    MATLAB semi-reduced vs current: %.1fx\n', mean(t_current) / mean(t_matlab_semi_reduced));
 fprintf('    MATLAB reduced vs current:   %.1fx\n', mean(t_current) / mean(t_matlab_reduced));
 
 fprintf('\n  Permutations (%d perms):\n', n_perms);
 fprintf('    Current per-perm:            %.2f ± %.2f s\n', mean(t_current_perms), std(t_current_perms));
 fprintf('    Rust stglm per-perm:         %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
     mean(t_stglm_perms), std(t_stglm_perms), t_prepare);
-fprintf('    MATLAB hybrid per-perm:      %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
-    mean(t_matlab_hybrid_perms), std(t_matlab_hybrid_perms), t_prepare_matlab);
+fprintf('    MATLAB semi-reduced per-perm: %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
+    mean(t_matlab_semi_reduced_perms), std(t_matlab_semi_reduced_perms), t_prepare_matlab);
 fprintf('    MATLAB reduced per-perm:     %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
     mean(t_matlab_reduced_perms), std(t_matlab_reduced_perms), t_prepare_matlab);
 fprintf('    Rust speedup per-perm:       %.1fx\n', mean(t_current_perms) / mean(t_stglm_perms));
-fprintf('    MATLAB hybrid speedup:       %.1fx\n', mean(t_current_perms) / mean(t_matlab_hybrid_perms));
+fprintf('    MATLAB semi-reduced speedup: %.1fx\n', mean(t_current_perms) / mean(t_matlab_semi_reduced_perms));
 fprintf('    MATLAB reduced speedup:      %.1fx\n', mean(t_current_perms) / mean(t_matlab_reduced_perms));
 fprintf('    Total current:               %.2f s\n', sum(t_current_perms));
 fprintf('    Total Rust stglm:            %.2f s\n', t_prepare + sum(t_stglm_perms));
-fprintf('    Total MATLAB hybrid:         %.2f s\n', t_prepare_matlab + sum(t_matlab_hybrid_perms));
+fprintf('    Total MATLAB semi-reduced:   %.2f s\n', t_prepare_matlab + sum(t_matlab_semi_reduced_perms));
 fprintf('    Total MATLAB reduced:        %.2f s\n', t_prepare_matlab + sum(t_matlab_reduced_perms));
 
 %% =========================================================================
@@ -483,7 +514,19 @@ setup.valid = valid;
 setup.diagnostics = struct('rank', rank_A, 'rcond_estimate', rcond(A' * A), 'note', 'qr');
 end
 
-function betas = apply_full_hybrid_reduced(setup, Y, cache, label_idx, n_classes, ~, voxel_chunk_size)
+function betas = apply_full_dense(setup, Y, label_idx, voxel_chunk_size)
+v = size(Y, 2);
+betas = zeros(numel(label_idx), v);
+for chunk = chunk_ranges(v, voxel_chunk_size)
+    idx = chunk{1};
+    y_chunk = Y(:, idx);
+    alpha_proj = setup.u_rows * y_chunk;
+    p_flat = setup.V' * y_chunk;
+    betas(:, idx) = assemble_betas(alpha_proj, label_idx, setup.r, p_flat);
+end
+end
+
+function betas = apply_full_semi_reduced(setup, Y, cache, label_idx, n_classes, ~, voxel_chunk_size)
 v = size(Y, 2);
 betas = zeros(numel(label_idx), v);
 for chunk = chunk_ranges(v, voxel_chunk_size)
