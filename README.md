@@ -199,6 +199,11 @@ Python normalization rules:
 - `copy="always"` always materializes normalized owned buffers
 - `copy="never"` rejects inputs that are not already in the required dtype and layout
 
+When inputs already satisfy the required dtype/layout, Rust borrows the normalized
+NumPy buffers directly for both one-shot fits and prepared permutation handles.
+Prepared permutation handles retain references to the normalized arrays, so treat
+those arrays as read-only for the lifetime of the prepared object.
+
 Dimension names:
 
 - `t`: time points

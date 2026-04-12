@@ -1,6 +1,6 @@
 use crate::error::StglmError;
 use crate::linalg::Decomposition;
-use crate::matrix::ColMajorMatrix;
+use crate::matrix::{ColMajorMatrix, ColMajorMatrixRead};
 use crate::timing::stglm_debug;
 
 // ---------------------------------------------------------------------------
@@ -64,7 +64,7 @@ pub struct PivotedQr {
 }
 
 impl PivotedQr {
-    pub fn factorize(a: &ColMajorMatrix, rank_tol: f64) -> Result<Self, StglmError> {
+    pub fn factorize<A: ColMajorMatrixRead>(a: &A, rank_tol: f64) -> Result<Self, StglmError> {
         if a.has_non_finite() {
             return Err(StglmError::NonFinite { name: "A" });
         }
@@ -79,7 +79,14 @@ impl PivotedQr {
         let cols = as_lapack_int(a.cols(), "A cols")?;
         let lda = rows;
 
-        let mut qr_factors = ColMajorMatrix::from_vec(a.rows(), a.cols(), a.as_slice().to_vec())?;
+        let mut original = ColMajorMatrix::zeros(a.rows(), a.cols())?;
+        for col in 0..a.cols() {
+            let dst_offset = col * a.rows();
+            for row in 0..a.rows() {
+                original.as_mut_slice()[dst_offset + row] = a.value(row, col);
+            }
+        }
+        let mut qr_factors = original.clone();
         let mut jpvt = vec![0_i32; a.cols()];
         let mut tau = vec![0.0; a.rows().min(a.cols())];
         stglm_debug!(
@@ -120,7 +127,7 @@ impl PivotedQr {
         };
 
         Ok(Self {
-            original: a.clone(),
+            original,
             qr_factors,
             jpvt,
             tau,
@@ -269,7 +276,7 @@ impl PivotedQr {
 }
 
 impl Decomposition for PivotedQr {
-    fn solve_many(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+    fn solve_many<R: ColMajorMatrixRead>(&self, rhs: &R) -> Result<ColMajorMatrix, StglmError> {
         stglm_debug!(
             "    solve_many ENTRY  rhs={}x{} rank={}",
             rhs.rows(),
@@ -290,7 +297,13 @@ impl Decomposition for PivotedQr {
         }
 
         stglm_debug!("      cloning rhs and applying Q^T (dormqr)...");
-        let mut qt_rhs = rhs.clone();
+        let mut qt_rhs = ColMajorMatrix::zeros(rhs.rows(), rhs.cols())?;
+        for col in 0..rhs.cols() {
+            let dst_offset = col * rhs.rows();
+            for row in 0..rhs.rows() {
+                qt_rhs.as_mut_slice()[dst_offset + row] = rhs.value(row, col);
+            }
+        }
         self.apply_qt(&mut qt_rhs)?;
         stglm_debug!("      Q^T applied OK");
 
@@ -322,7 +335,7 @@ impl Decomposition for PivotedQr {
         Ok(pivoted)
     }
 
-    fn project_many(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+    fn project_many<R: ColMajorMatrixRead>(&self, rhs: &R) -> Result<ColMajorMatrix, StglmError> {
         let coeffs = self.solve_many(rhs)?;
         let mut fitted = self.original.gemm(&coeffs)?;
         fitted.subtract_from_in_place(rhs)?;
@@ -414,6 +427,7 @@ fn call_dgeqp3(
 }
 
 #[cfg(not(stglm_matlab_blas))]
+#[allow(clippy::too_many_arguments)]
 fn call_dormqr(
     side: u8,
     trans: u8,

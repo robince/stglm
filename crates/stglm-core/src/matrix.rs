@@ -69,7 +69,7 @@ pub struct ColMajorMatrix {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ColMajorMatrixRef<'a> {
+pub struct ColMajorMatrixRef<'a> {
     rows: usize,
     cols: usize,
     lda: usize,
@@ -77,12 +77,15 @@ pub(crate) struct ColMajorMatrixRef<'a> {
     offset: usize,
 }
 
-pub(crate) trait ColMajorMatrixRead {
+pub trait ColMajorMatrixRead {
     fn rows(&self) -> usize;
     fn cols(&self) -> usize;
     fn lda(&self) -> usize;
     fn as_ptr(&self) -> *const f64;
     fn value(&self, row: usize, col: usize) -> f64;
+    fn has_non_finite(&self) -> bool {
+        (0..self.cols()).any(|col| (0..self.rows()).any(|row| !self.value(row, col).is_finite()))
+    }
 }
 
 impl ColMajorMatrixRead for ColMajorMatrix {
@@ -155,6 +158,10 @@ impl ColMajorMatrix {
 
     pub fn as_slice(&self) -> &[f64] {
         &self.data
+    }
+
+    pub fn as_ref(&self) -> ColMajorMatrixRef<'_> {
+        new_matrix_ref(&self.data, self.rows, self.cols, self.rows, 0)
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [f64] {
@@ -423,13 +430,72 @@ impl ColMajorMatrix {
     }
 }
 
-impl ColMajorMatrixRef<'_> {
-    pub(crate) fn rows(&self) -> usize {
+impl<'a> From<&'a ColMajorMatrix> for ColMajorMatrixRef<'a> {
+    fn from(value: &'a ColMajorMatrix) -> Self {
+        value.as_ref()
+    }
+}
+
+impl<'a> ColMajorMatrixRef<'a> {
+    pub fn from_slice(rows: usize, cols: usize, data: &'a [f64]) -> Result<Self, StglmError> {
+        let expected = checked_len2("matrix data", rows, cols)?;
+        let actual = data.len();
+        if expected != actual {
+            return Err(StglmError::ShapeMismatch {
+                name: "matrix data",
+                expected: format!("{expected} values"),
+                actual: format!("{actual} values"),
+            });
+        }
+        Ok(new_matrix_ref(data, rows, cols, rows, 0))
+    }
+
+    pub fn rows(&self) -> usize {
         self.rows
     }
 
-    pub(crate) fn cols(&self) -> usize {
+    pub fn cols(&self) -> usize {
         self.cols
+    }
+
+    pub fn as_slice_memory_order(&self) -> Option<&[f64]> {
+        if self.lda != self.rows {
+            return None;
+        }
+        let len = self.rows.checked_mul(self.cols)?;
+        self.data.get(self.offset..self.offset + len)
+    }
+
+    pub fn has_non_finite(&self) -> bool {
+        if let Some(data) = self.as_slice_memory_order() {
+            return data.iter().any(|value| !value.is_finite());
+        }
+        (0..self.cols).any(|col| (0..self.rows).any(|row| !self.value(row, col).is_finite()))
+    }
+
+    pub(crate) fn column_block_view(
+        &self,
+        col_offset: usize,
+        cols: usize,
+    ) -> ColMajorMatrixRef<'a> {
+        assert!(col_offset <= self.cols);
+        assert!(col_offset + cols <= self.cols);
+        new_matrix_ref(
+            self.data,
+            self.rows,
+            cols,
+            self.lda,
+            self.offset + col_offset * self.lda,
+        )
+    }
+
+    pub(crate) fn column_chunk_views(&self, chunk_cols: usize) -> MatrixRefColumnChunkIter<'a> {
+        assert!(chunk_cols > 0);
+        MatrixRefColumnChunkIter {
+            matrix: *self,
+            chunk_cols,
+            start: 0,
+        }
     }
 
     #[allow(dead_code)]
@@ -473,7 +539,29 @@ impl<'a> Iterator for ColumnChunkIter<'a> {
     }
 }
 
+pub(crate) struct MatrixRefColumnChunkIter<'a> {
+    matrix: ColMajorMatrixRef<'a>,
+    chunk_cols: usize,
+    start: usize,
+}
+
+impl<'a> Iterator for MatrixRefColumnChunkIter<'a> {
+    type Item = ColMajorMatrixRef<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.start >= self.matrix.cols {
+            return None;
+        }
+
+        let cols = (self.matrix.cols - self.start).min(self.chunk_cols);
+        let chunk = self.matrix.column_block_view(self.start, cols);
+        self.start += cols;
+        Some(chunk)
+    }
+}
+
 #[cfg(stglm_has_openblas)]
+#[allow(clippy::too_many_arguments)]
 fn gemm_cblas<L: ColMajorMatrixRead, R: ColMajorMatrixRead>(
     lhs: &L,
     rhs: &R,
@@ -650,8 +738,87 @@ impl ColMajorTensor3 {
         &self.data
     }
 
+    pub fn as_ref(&self) -> ColMajorTensor3Ref<'_> {
+        ColMajorTensor3Ref {
+            rows: self.rows,
+            trials: self.trials,
+            basis: self.basis,
+            data: &self.data,
+        }
+    }
+
     pub fn as_mut_slice(&mut self) -> &mut [f64] {
         &mut self.data
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn trials(&self) -> usize {
+        self.trials
+    }
+
+    pub fn basis(&self) -> usize {
+        self.basis
+    }
+
+    pub fn column(&self, trial: usize, basis_col: usize) -> &[f64] {
+        assert!(trial < self.trials);
+        assert!(basis_col < self.basis);
+
+        let offset = (trial * self.basis + basis_col) * self.rows;
+        &self.data[offset..offset + self.rows]
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn trial_view(&self, trial: usize) -> ColMajorMatrixRef<'_> {
+        assert!(trial < self.trials);
+        let offset = trial * self.basis * self.rows;
+        new_matrix_ref(&self.data, self.rows, self.basis, self.rows, offset)
+    }
+
+    pub fn has_non_finite(&self) -> bool {
+        self.data.iter().any(|value| !value.is_finite())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ColMajorTensor3Ref<'a> {
+    rows: usize,
+    trials: usize,
+    basis: usize,
+    data: &'a [f64],
+}
+
+impl<'a> From<&'a ColMajorTensor3> for ColMajorTensor3Ref<'a> {
+    fn from(value: &'a ColMajorTensor3) -> Self {
+        value.as_ref()
+    }
+}
+
+impl<'a> ColMajorTensor3Ref<'a> {
+    pub fn from_slice(
+        rows: usize,
+        trials: usize,
+        basis: usize,
+        data: &'a [f64],
+    ) -> Result<Self, StglmError> {
+        let expected = checked_len3("tensor data", rows, trials, basis)?;
+        let actual = data.len();
+        if expected != actual {
+            return Err(StglmError::ShapeMismatch {
+                name: "tensor data",
+                expected: format!("{expected} values"),
+                actual: format!("{actual} values"),
+            });
+        }
+        Ok(Self {
+            rows,
+            trials,
+            basis,
+            data,
+        })
     }
 
     pub fn rows(&self) -> usize {
@@ -677,7 +844,11 @@ impl ColMajorTensor3 {
     pub(crate) fn trial_view(&self, trial: usize) -> ColMajorMatrixRef<'_> {
         assert!(trial < self.trials);
         let offset = trial * self.basis * self.rows;
-        new_matrix_ref(&self.data, self.rows, self.basis, self.rows, offset)
+        new_matrix_ref(self.data, self.rows, self.basis, self.rows, offset)
+    }
+
+    pub fn flat_view(&self) -> ColMajorMatrixRef<'_> {
+        new_matrix_ref(self.data, self.rows, self.trials * self.basis, self.rows, 0)
     }
 
     pub fn has_non_finite(&self) -> bool {

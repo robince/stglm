@@ -2,7 +2,7 @@ pub use crate::input::FitInputRef;
 
 use crate::apply::{apply_workspace_into, apply_workspace_reduced_into_with_scratch};
 use crate::error::StglmError;
-use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::matrix::{ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::scalar::{fit_scalar, fit_scalar_into};
 use crate::scratch::ApplyScratch;
 use crate::setup::build_workspace_for_problem;
@@ -10,14 +10,17 @@ use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, FitOutput, ProblemDims};
 use crate::workspace::{ProblemData, WorkspaceProblem};
 
-pub fn fit_class_lss(
-    x: &ColMajorMatrix,
-    c: &ColMajorTensor3,
+pub fn fit_class_lss<'a>(
+    x: impl Into<ColMajorMatrixRef<'a>>,
+    c: impl Into<ColMajorTensor3Ref<'a>>,
     labels: &[i32],
-    y: &ColMajorMatrix,
+    y: impl Into<ColMajorMatrixRef<'a>>,
     dims: ProblemDims,
     opts: FitOptions,
 ) -> Result<FitOutput, StglmError> {
+    let x = x.into();
+    let c = c.into();
+    let y = y.into();
     stglm_debug!(
         "fit_class_lss ENTRY  T={} P={} N={} B={} K={} V={} rank_tol={:.2e} chunk={}",
         dims.t,
@@ -48,10 +51,31 @@ pub fn fit_class_lss(
     )
 }
 
+pub fn fit_class_lss_into<'a>(
+    x: impl Into<ColMajorMatrixRef<'a>>,
+    c: impl Into<ColMajorTensor3Ref<'a>>,
+    labels: &'a [i32],
+    y: impl Into<ColMajorMatrixRef<'a>>,
+    dims: ProblemDims,
+    opts: FitOptions,
+    out_betas: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
+    let input = FitInputRef::new(x, c, labels, y, dims, opts)?;
+    let problem = ProblemData::new(input.x(), input.c())?;
+    fit_problem_into(
+        &problem,
+        input.labels(),
+        input.y(),
+        input.dims(),
+        input.opts(),
+        out_betas,
+    )
+}
+
 pub(crate) fn fit_problem<P: WorkspaceProblem>(
     problem: &P,
     labels: &[i32],
-    y: &ColMajorMatrix,
+    y: ColMajorMatrixRef<'_>,
     dims: ProblemDims,
     opts: FitOptions,
 ) -> Result<FitOutput, StglmError> {
@@ -76,7 +100,7 @@ pub(crate) fn fit_problem<P: WorkspaceProblem>(
 pub(crate) fn fit_problem_into<P: WorkspaceProblem>(
     problem: &P,
     labels: &[i32],
-    y: &ColMajorMatrix,
+    y: ColMajorMatrixRef<'_>,
     dims: ProblemDims,
     opts: FitOptions,
     out_betas: &mut [f64],
@@ -104,8 +128,8 @@ pub(crate) fn fit_problem_into<P: WorkspaceProblem>(
     }
     let apply_timer = TimingGuard::start();
     let diagnostics = if opts.use_reduced_apply {
-        let xty = problem.x().transpose_gemm(y)?;
-        let cty = problem.c_flat().transpose_gemm(y)?;
+        let xty = problem.x().transpose_gemm(&y)?;
+        let cty = problem.c_flat().transpose_gemm(&y)?;
         let mut scratch = ApplyScratch::default();
         apply_workspace_reduced_into_with_scratch(
             &workspace,

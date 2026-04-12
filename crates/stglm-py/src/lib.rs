@@ -5,8 +5,9 @@ use numpy::{
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
+use std::slice;
 use stglm_core::{
-    fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions,
+    fit_class_lss, ColMajorMatrixRef, ColMajorTensor3Ref, FitDiagnostics, FitOptions,
     PermutationBatchOptions, PreparedPermutationProblem as NativePreparedPermutationProblem,
     ProblemDims, StglmError,
 };
@@ -14,6 +15,20 @@ use stglm_core::{
 create_exception!(stglm, StglmErrorPy, PyException);
 create_exception!(stglm, StglmInputError, StglmErrorPy);
 create_exception!(stglm, StglmSolverError, StglmErrorPy);
+
+type PyFitResult<'py> = PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    (usize, usize, f64),
+    (usize, usize, usize, usize, usize, usize),
+)>;
+
+type PyBatchResult<'py> = PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    Vec<(usize, usize, f64, usize, i32, Option<String>)>,
+    (usize, usize, usize, usize),
+)>;
+
+type PyNpyResult = PyResult<(String, String, String, bool, (usize, usize, usize, usize))>;
 
 #[derive(Debug, Clone, PartialEq)]
 struct NativeFitOutput {
@@ -24,7 +39,7 @@ struct NativeFitOutput {
 
 #[pyclass(module = "stglm._native")]
 struct PreparedPermutationFit {
-    inner: NativePreparedPermutationProblem,
+    inner: NativePreparedPermutationProblem<'static>,
 }
 
 #[pyfunction]
@@ -37,11 +52,7 @@ fn fit_normalized<'py>(
     y: PyReadonlyArray2<'py, f64>,
     rank_tol: f64,
     voxel_chunk_size: usize,
-) -> PyResult<(
-    Bound<'py, PyArray1<f64>>,
-    (usize, usize, f64),
-    (usize, usize, usize, usize, usize, usize),
-)> {
+) -> PyFitResult<'py> {
     let x_shape = (x.shape()[0], x.shape()[1]);
     let y_shape = (y.shape()[0], y.shape()[1]);
     let c_shape = c.shape().to_vec();
@@ -103,32 +114,32 @@ fn prepare_permutation_fit_normalized(
     let y_data = extract_fortran_matrix("Y", &y)?;
     let c_data = extract_c_tensor("C", &c)?;
 
-    let inner = Python::with_gil(|py| {
-        py.allow_threads(move || {
-            prepare_problem_from_slices(
-                x_data,
-                x_shape,
-                c_data,
-                c_shape,
-                y_data,
-                y_shape,
-                rank_tol,
-                voxel_chunk_size,
-            )
-        })
-    })
+    let inner = prepare_problem_from_slices(
+        x_data.as_ptr(),
+        x_data.len(),
+        x_shape,
+        c_data.as_ptr(),
+        c_data.len(),
+        c_shape,
+        y_data.as_ptr(),
+        y_data.len(),
+        y_shape,
+        rank_tol,
+        voxel_chunk_size,
+    )
     .map_err(map_solver_error)?;
 
     Ok(PreparedPermutationFit { inner })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_fit_from_slices(
-    x_data: Vec<f64>,
+    x_data: &[f64],
     x_shape: (usize, usize),
-    c_data: Vec<f64>,
+    c_data: &[f64],
     c_shape: Vec<usize>,
-    labels: Vec<i32>,
-    y_data: Vec<f64>,
+    labels: &[i32],
+    y_data: &[f64],
     y_shape: (usize, usize),
     rank_tol: f64,
     voxel_chunk_size: usize,
@@ -148,7 +159,7 @@ fn run_fit_from_slices(
         }
     };
 
-    let k = derive_class_count(&labels)?;
+    let k = derive_class_count(labels)?;
     let dims = ProblemDims { t, p, n, b, k, v };
     let opts = FitOptions {
         rank_tol,
@@ -156,14 +167,14 @@ fn run_fit_from_slices(
         use_reduced_apply: false,
     };
 
-    let x = ColMajorMatrix::from_vec(t, p, x_data)?;
-    let c = ColMajorTensor3::from_vec(t, n, b, c_data)?;
-    let y = ColMajorMatrix::from_vec(t, v, y_data)?;
+    let x = ColMajorMatrixRef::from_slice(t, p, x_data)?;
+    let c = ColMajorTensor3Ref::from_slice(t, n, b, c_data)?;
+    let y = ColMajorMatrixRef::from_slice(t, v, y_data)?;
 
     let _ = y_t;
     let _ = c_t;
 
-    let output = fit_class_lss(&x, &c, &labels, &y, dims, opts)?;
+    let output = fit_class_lss(x, c, labels, y, dims, opts)?;
     Ok(NativeFitOutput {
         betas: output.betas,
         diagnostics: output.diagnostics,
@@ -171,16 +182,20 @@ fn run_fit_from_slices(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_problem_from_slices(
-    x_data: Vec<f64>,
+    x_ptr: *const f64,
+    x_len: usize,
     x_shape: (usize, usize),
-    c_data: Vec<f64>,
+    c_ptr: *const f64,
+    c_len: usize,
     c_shape: Vec<usize>,
-    y_data: Vec<f64>,
+    y_ptr: *const f64,
+    y_len: usize,
     y_shape: (usize, usize),
     rank_tol: f64,
     voxel_chunk_size: usize,
-) -> Result<NativePreparedPermutationProblem, StglmError> {
+) -> Result<NativePreparedPermutationProblem<'static>, StglmError> {
     let (t, p) = x_shape;
     let (y_t, v) = y_shape;
 
@@ -202,27 +217,25 @@ fn prepare_problem_from_slices(
         use_reduced_apply: false,
     };
 
-    let x = ColMajorMatrix::from_vec(t, p, x_data)?;
-    let c = ColMajorTensor3::from_vec(c_t, n, b, c_data)?;
-    let y = ColMajorMatrix::from_vec(y_t, v, y_data)?;
+    let x = ColMajorMatrixRef::from_slice(t, p, unsafe {
+        slice::from_raw_parts::<'static, _>(x_ptr, x_len)
+    })?;
+    let c = ColMajorTensor3Ref::from_slice(c_t, n, b, unsafe {
+        slice::from_raw_parts::<'static, _>(c_ptr, c_len)
+    })?;
+    let y = ColMajorMatrixRef::from_slice(y_t, v, unsafe {
+        slice::from_raw_parts::<'static, _>(y_ptr, y_len)
+    })?;
 
     NativePreparedPermutationProblem::new(x, c, y, opts)
 }
 
 #[pymethods]
 impl PreparedPermutationFit {
-    fn fit<'py>(
-        &self,
-        py: Python<'py>,
-        labels: PyReadonlyArray1<'py, i32>,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<f64>>,
-        (usize, usize, f64),
-        (usize, usize, usize, usize, usize, usize),
-    )> {
+    fn fit<'py>(&self, py: Python<'py>, labels: PyReadonlyArray1<'py, i32>) -> PyFitResult<'py> {
         let labels_data = extract_contiguous_labels(&labels)?;
         let output = py
-            .allow_threads(move || self.inner.fit(&labels_data))
+            .allow_threads(move || self.inner.fit(labels_data))
             .map_err(map_solver_error)?;
 
         let betas = output.betas.into_pyarray(py);
@@ -251,11 +264,7 @@ impl PreparedPermutationFit {
         labelings: PyReadonlyArray2<'py, i32>,
         num_threads: Option<usize>,
         block_size: Option<usize>,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<f64>>,
-        Vec<(usize, usize, f64, usize, i32, Option<String>)>,
-        (usize, usize, usize, usize),
-    )> {
+    ) -> PyBatchResult<'py> {
         let permutation_count = labelings.shape()[0];
         let labelings_data = extract_contiguous_labelings(&labelings)?;
         let options = PermutationBatchOptions {
@@ -265,7 +274,7 @@ impl PreparedPermutationFit {
         let output = py
             .allow_threads(move || {
                 self.inner
-                    .fit_many_with_options(&labelings_data, permutation_count, options)
+                    .fit_many_with_options(labelings_data, permutation_count, options)
             })
             .map_err(map_solver_error)?;
 
@@ -304,7 +313,7 @@ impl PreparedPermutationFit {
         path: String,
         num_threads: Option<usize>,
         block_size: Option<usize>,
-    ) -> PyResult<(String, String, String, bool, (usize, usize, usize, usize))> {
+    ) -> PyNpyResult {
         let permutation_count = labelings.shape()[0];
         let labelings_data = extract_contiguous_labelings(&labelings)?;
         let options = PermutationBatchOptions {
@@ -314,7 +323,7 @@ impl PreparedPermutationFit {
         let output = py
             .allow_threads(move || {
                 self.inner.fit_many_to_npy_with_options(
-                    &labelings_data,
+                    labelings_data,
                     permutation_count,
                     &path,
                     options,
@@ -368,11 +377,10 @@ fn derive_class_count(labels: &[i32]) -> Result<usize, StglmError> {
 
 fn extract_fortran_matrix<'py>(
     name: &'static str,
-    array: &PyReadonlyArray2<'py, f64>,
-) -> PyResult<Vec<f64>> {
-    let view = array.as_array();
-    let shape = view.shape();
-    let strides = view.strides();
+    array: &'py PyReadonlyArray2<'py, f64>,
+) -> PyResult<&'py [f64]> {
+    let shape = array.shape();
+    let strides = array.as_array().strides().to_vec();
     if shape[0] == 0 || shape[1] == 0 {
         return Err(StglmInputError::new_err(format!(
             "{name} must not be empty"
@@ -385,20 +393,19 @@ fn extract_fortran_matrix<'py>(
             "{name} must be Fortran-contiguous before entering Rust"
         )));
     }
-    let data = view.as_slice_memory_order().ok_or_else(|| {
-        StglmInputError::new_err(format!("{name} must be contiguous before entering Rust"))
-    })?;
-    Ok(data.to_vec())
+    let len = shape[0]
+        .checked_mul(shape[1])
+        .ok_or_else(|| StglmInputError::new_err(format!("{name} shape overflows")))?;
+    Ok(unsafe { slice::from_raw_parts(array.as_array().as_ptr(), len) })
 }
 
 fn extract_c_tensor<'py>(
     name: &'static str,
-    array: &PyReadonlyArrayDyn<'py, f64>,
-) -> PyResult<Vec<f64>> {
-    let view = array.as_array();
-    let shape = view.shape();
-    let strides = view.strides();
-    if shape.iter().any(|dim| *dim == 0) {
+    array: &'py PyReadonlyArrayDyn<'py, f64>,
+) -> PyResult<&'py [f64]> {
+    let shape = array.shape();
+    let strides = array.as_array().strides().to_vec();
+    if shape.contains(&0) {
         return Err(StglmInputError::new_err(format!(
             "{name} must not be empty"
         )));
@@ -419,39 +426,39 @@ fn extract_c_tensor<'py>(
             "{name} must be C-contiguous before entering Rust"
         )));
     }
-    let data = view.as_slice_memory_order().ok_or_else(|| {
-        StglmInputError::new_err(format!("{name} must be contiguous before entering Rust"))
-    })?;
-    Ok(data.to_vec())
+    let len = shape
+        .iter()
+        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
+        .ok_or_else(|| StglmInputError::new_err(format!("{name} shape overflows")))?;
+    Ok(unsafe { slice::from_raw_parts(array.as_array().as_ptr(), len) })
 }
 
-fn extract_contiguous_labels<'py>(array: &PyReadonlyArray1<'py, i32>) -> PyResult<Vec<i32>> {
-    let view = array.as_array();
-    if view.shape()[0] == 0 {
+fn extract_contiguous_labels<'py>(array: &'py PyReadonlyArray1<'py, i32>) -> PyResult<&'py [i32]> {
+    let shape = array.shape();
+    if shape[0] == 0 {
         return Err(StglmInputError::new_err("labels must not be empty"));
     }
-    if view.strides()[0] != 1 {
+    if array.as_array().strides()[0] != 1 {
         return Err(StglmInputError::new_err(
             "labels must be contiguous before entering Rust",
         ));
     }
-    let data = view.as_slice_memory_order().ok_or_else(|| {
-        StglmInputError::new_err("labels must be contiguous before entering Rust")
-    })?;
-    Ok(data.to_vec())
+    Ok(unsafe { slice::from_raw_parts(array.as_array().as_ptr(), shape[0]) })
 }
 
-fn extract_contiguous_labelings<'py>(array: &PyReadonlyArray2<'py, i32>) -> PyResult<Vec<i32>> {
-    let view = array.as_array();
+fn extract_contiguous_labelings<'py>(
+    array: &'py PyReadonlyArray2<'py, i32>,
+) -> PyResult<&'py [i32]> {
     if !array.is_c_contiguous() {
         return Err(StglmInputError::new_err(
             "labelings must be C-contiguous before entering Rust",
         ));
     }
-    let data = view.as_slice_memory_order().ok_or_else(|| {
-        StglmInputError::new_err("labelings must be contiguous before entering Rust")
-    })?;
-    Ok(data.to_vec())
+    let shape = array.shape();
+    let len = shape[0]
+        .checked_mul(shape[1])
+        .ok_or_else(|| StglmInputError::new_err("labelings shape overflows"))?;
+    Ok(unsafe { slice::from_raw_parts(array.as_array().as_ptr(), len) })
 }
 
 fn map_solver_error(err: StglmError) -> PyErr {
@@ -483,6 +490,7 @@ mod tests {
     use stglm_core::types::FitOptions;
     use stglm_core::ProblemDims;
 
+    #[allow(clippy::type_complexity)]
     fn scalar_fixture() -> (
         Vec<f64>,
         (usize, usize),
@@ -514,12 +522,12 @@ mod tests {
     fn scalar_bridge_matches_core_output() {
         let (x, x_shape, c, c_shape, labels, y, y_shape) = scalar_fixture();
         let bridged = run_fit_from_slices(
-            x.clone(),
+            &x,
             x_shape,
-            c.clone(),
+            &c,
             c_shape.clone(),
-            labels.clone(),
-            y.clone(),
+            &labels,
+            &y,
             y_shape,
             1e-10,
             256,
@@ -567,9 +575,18 @@ mod tests {
             0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0, 2.2, 2.4,
         ];
 
-        let bridged =
-            run_fit_from_slices(x, (t, 1), c, vec![4, 2, t], labels, y, (t, 2), 1e-10, 256)
-                .unwrap();
+        let bridged = run_fit_from_slices(
+            &x,
+            (t, 1),
+            &c,
+            vec![4, 2, t],
+            &labels,
+            &y,
+            (t, 2),
+            1e-10,
+            256,
+        )
+        .unwrap();
 
         assert_eq!(bridged.dims.b, 2);
         assert_eq!(bridged.betas.len(), 4 * 2 * 2);
@@ -580,7 +597,7 @@ mod tests {
         let (x, x_shape, c, c_shape, mut labels, y, y_shape) = scalar_fixture();
         labels[1] = -1;
 
-        let err = run_fit_from_slices(x, x_shape, c, c_shape, labels, y, y_shape, 1e-10, 256)
+        let err = run_fit_from_slices(&x, x_shape, &c, c_shape, &labels, &y, y_shape, 1e-10, 256)
             .unwrap_err();
 
         assert_eq!(

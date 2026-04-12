@@ -237,35 +237,136 @@ This should now be the latest comparison script to run when checking Rust vs MAT
 Important timing caveat:
 
 - in the current script, Phase 4 observed timings for MATLAB include `build S + setup + apply`
-- but Phase 7 permutation timings for MATLAB currently time only the `apply_*` call
-- `build_class_sums(...)` and `setup_full_pinv(...)` are currently outside the timed region in Phase 7
-- so the printed MATLAB permutation `per-perm` and `total` numbers are not yet apples-to-apples with Rust prepared timings
+- Phase 7 was later fixed so MATLAB permutation timings now also include `build_class_sums + setup_full_pinv + apply`
+- the MATLAB permutation rows are now apples-to-apples with the Rust prepared timings
 
-Latest real-session output after fixing the MATLAB chunk-loop bug:
+Latest real-session output after fixing the MATLAB chunk-loop bug and the Phase 7 timing region:
 
 - observed:
-  - current baseline: `13.73 ± 0.47 s`
-  - Rust dense one-shot: `2.45 ± 0.15 s`
-  - Rust reduced one-shot: `1.29 ± 0.02 s`
-  - MATLAB hybrid observed fit-only: `0.50 ± 0.04 s`
-  - MATLAB reduced observed fit-only: `0.27 ± 0.03 s`
-  - MATLAB prepared + reduced observed: `1.77 s`
+  - current baseline: `16.20 ± 0.83 s`
+  - Rust dense one-shot: `2.80 ± 0.36 s`
+  - Rust reduced one-shot: `1.44 ± 0.14 s`
+  - MATLAB hybrid observed fit-only: `0.49 ± 0.02 s`
+  - MATLAB reduced observed fit-only: `0.26 ± 0.03 s`
+  - MATLAB prepared + hybrid observed: `2.04 s`
+  - MATLAB prepared + reduced observed: `1.81 s`
 - observed beta agreement:
   - Rust dense: exact up to `~1e-11 RMSE`
   - Rust reduced: exact up to `~1e-10 RMSE`
   - MATLAB hybrid: exact up to `~1e-11 RMSE`
   - MATLAB reduced: exact up to `~1e-9 RMSE`
 - permutations:
-  - current baseline: `14.99 ± 1.39 s`
-  - Rust prepared reduced: `0.20 ± 0.03 s` per perm, `1.29 s` prepare
-  - MATLAB hybrid/reduced permutation rows currently understate total cost because they exclude setup/build in timing
+  - current baseline: `17.27 ± 2.31 s`
+  - Rust prepared reduced: `0.18 ± 0.03 s` per perm, `1.32 s` prepare
+  - MATLAB prepared hybrid: `0.53 ± 0.02 s` per perm, `1.55 s` prepare
+  - MATLAB prepared reduced: `0.27 ± 0.02 s` per perm, `1.55 s` prepare
+  - MATLAB reduced permutation breakdown: about `0.22 s` setup + `0.06 s` apply per perm
 
 Interpretation:
 
 - Rust reduced one-shot should be compared against MATLAB `prepared + reduced`, not against MATLAB `reduced fit-only`
-- on that apples-to-apples observed comparison, Rust one-shot reduced (`1.29 s`) is faster than MATLAB prepared + reduced (`1.77 s`)
-- the raw MATLAB `0.27 s` observed reduced number is the post-cache fit-only time, so it is not directly comparable to a one-shot Rust call that computes its caches internally
-- the current MATLAB permutation `0.05 s` reduced number is also not directly comparable to Rust `0.20 s`, because the MATLAB timing excludes per-permutation `S` build and setup
+- on that apples-to-apples observed comparison, Rust one-shot reduced (`1.44 s`) is faster than MATLAB prepared + reduced (`1.81 s`)
+- the raw MATLAB `0.26 s` observed reduced number is the post-cache fit-only time, so it is not directly comparable to a one-shot Rust call that computes its caches internally
+- on the prepared permutation path, Rust (`0.18 s`) is now faster than MATLAB prepared reduced (`0.27 s`) and much faster than MATLAB prepared hybrid (`0.53 s`)
+- this means the current Rust reduced implementation is competitive or better on the real session once the comparison is done fairly
+
+Latest `compare_matlab_vs_rust_apply` result after the script was further corrected:
+
+- observed:
+  - current baseline: `17.13 ± 1.20 s`
+  - Rust dense: `1.79 ± 0.04 s`
+  - Rust reduced: `1.41 ± 0.03 s`
+  - MATLAB hybrid: `2.33 ± 0.12 s`
+  - MATLAB reduced: `1.97 ± 0.14 s`
+- permutations:
+  - current baseline: `19.83 ± 0.97 s`
+  - Rust prepared reduced: `0.22 ± 0.05 s` per perm, `1.35 s` prepare
+  - MATLAB hybrid: `0.52 ± 0.03 s` per perm, `1.80 s` prepare
+  - MATLAB reduced: `0.26 ± 0.02 s` per perm, `1.80 s` prepare
+- beta agreement:
+  - Rust dense/reduced and MATLAB hybrid/reduced all match the current baseline to tight tolerance (`~1e-9` max abs, tiny RMSE, corr `1.0`)
+
+Interpretation of this corrected session benchmark:
+
+- Rust is now ahead of MATLAB on both the observed and permutation comparisons in this end-to-end real-session script
+- reduced apply is beneficial in both implementations:
+  - Rust: `1.79 s -> 1.41 s`
+  - MATLAB: `2.33 s -> 1.97 s`
+- prepared permutations remain the clearest win for Rust:
+  - Rust `0.22 s/perm`
+  - MATLAB reduced `0.26 s/perm`
+  - MATLAB hybrid `0.52 s/perm`
+- Rust also has the lower prepare time in this session script (`1.35 s` vs `1.80 s`)
+
+This is stronger evidence for keeping the Rust backend than the earlier intermediate numbers were.
+
+### `compare_real_setup_backends.m`
+
+Location:
+
+- `/Users/robince/code/stglm/matlab/compare_real_setup_backends.m`
+
+Purpose:
+
+- hold reduced apply fixed
+- compare setup backends only:
+  - `pinv(A)`
+  - pivoted QR
+  - unpivoted QR
+  - normal equations + Cholesky
+- report:
+  - observed fit-only and prepare+fit timings
+  - permutation per-perm timings
+  - build/setup/apply breakdown
+  - Rust reduced timings as reference
+  - beta agreement vs the `pinv` backend
+
+Current status:
+
+- script added
+- `checkcode` passes
+- real-data results on `processes_session.mat` now available
+
+Latest `compare_real_setup_backends` result:
+
+- fixed reduced-apply cache:
+  - MATLAB cache: `0.354 s`
+  - Rust prepared cache: `1.276 s`
+- observed fit-only:
+  - Rust reduced: `1.509 ± 0.046 s`
+  - MATLAB `pinv`: `0.249 ± 0.012 s`
+  - MATLAB `pivoted_qr`: `0.203 ± 0.012 s`
+  - MATLAB `qr`: `0.225 ± 0.058 s`
+  - MATLAB `chol`: `0.197 ± 0.013 s`
+- observed prepare+fit:
+  - MATLAB `pinv`: `0.603 s`
+  - MATLAB `pivoted_qr`: `0.557 s`
+  - MATLAB `qr`: `0.579 s`
+  - MATLAB `chol`: `0.552 s`
+- permutation per-perm:
+  - Rust reduced: `0.168 ± 0.006 s`
+  - MATLAB `pinv`: `0.247 ± 0.032 s`
+  - MATLAB `pivoted_qr`: `0.210 ± 0.017 s`
+  - MATLAB `qr`: `0.232 ± 0.033 s`
+  - MATLAB `chol`: `0.235 ± 0.036 s`
+- beta agreement vs `pinv`:
+  - all MATLAB backends match to about `1e-8` max abs and `~1e-10` RMSE
+
+Interpretation:
+
+- for this direct-data MATLAB benchmark, Rust one-shot reduced is currently slower than all MATLAB setup backends
+- Rust does win on per-permutation runtime once prepared (`0.168 s` vs MATLAB best `0.210 s`)
+- but Rust has a much larger one-time prepare/cache cost (`1.276 s` vs `0.354 s`)
+- for `10` permutations, MATLAB `pivoted_qr` total remains lower than Rust total
+- Rust only overtakes MATLAB `pivoted_qr` in total time once the number of permutations is large enough to amortize the higher prepare cost
+- break-even vs MATLAB `pivoted_qr` is roughly `22` permutations
+
+Current setup-backend read:
+
+- `pivoted_qr` is the best overall MATLAB setup backend on this dataset
+- `chol` is competitive and slightly fastest on one observed fit, but not best on permutation totals
+- `pinv` is a good numerical reference but not the fastest backend
+- unpivoted `qr` is close, but slightly behind `pivoted_qr`
 
 ---
 

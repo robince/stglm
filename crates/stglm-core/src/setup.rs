@@ -1,6 +1,6 @@
 use crate::error::StglmError;
 use crate::linalg::{Decomposition, PivotedQr};
-use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::matrix::{ColMajorMatrix, ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::scratch::SetupScratch;
 use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, ProblemDims};
@@ -183,7 +183,7 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
         problem.c_flat().rows(),
         problem.c_flat().cols()
     );
-    let xc = qr.solve_many(problem.c_flat())?;
+    let xc = qr.solve_many(&problem.c_flat())?;
     stglm_debug!("    solve_many DONE  xc={}x{}", xc.rows(), xc.cols());
     stglm_debug!(
         "    A.gemm(xc): A={}x{} * xc={}x{}...",
@@ -197,7 +197,7 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     a.gemm_into(&xc, &mut v_flat)?;
     stglm_debug!("    gemm DONE  fitted={}x{}", v_flat.rows(), v_flat.cols());
     stglm_debug!("    subtract in place...");
-    v_flat.subtract_from_in_place(problem.c_flat())?;
+    v_flat.subtract_from_in_place(&problem.c_flat())?;
     stglm_debug!(
         "  step 3/5: residualize DONE  V_flat={}x{}",
         v_flat.rows(),
@@ -360,7 +360,7 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
         problem.c_flat().rows(),
         problem.c_flat().cols()
     );
-    scratch.xc = qr.solve_many(problem.c_flat())?;
+    scratch.xc = qr.solve_many(&problem.c_flat())?;
     stglm_debug!(
         "    solve_many DONE  xc={}x{}",
         scratch.xc.rows(),
@@ -383,7 +383,7 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
         scratch.v_flat.cols()
     );
     stglm_debug!("    subtract in place...");
-    scratch.v_flat.subtract_from_in_place(problem.c_flat())?;
+    scratch.v_flat.subtract_from_in_place(&problem.c_flat())?;
     stglm_debug!(
         "  step 3/5: residualize DONE  V_flat={}x{}",
         scratch.v_flat.rows(),
@@ -493,7 +493,7 @@ fn active_class_blocks(labels: &[i32], class_count: usize) -> Vec<Option<usize>>
 }
 
 fn build_class_sums_into(
-    c: &ColMajorTensor3,
+    c: ColMajorTensor3Ref<'_>,
     labels: &[i32],
     dims: ProblemDims,
     active_class_blocks: &[Option<usize>],
@@ -501,8 +501,8 @@ fn build_class_sums_into(
 ) -> Result<(), StglmError> {
     let active_class_count = active_class_blocks.iter().flatten().count();
     out.reset(dims.t, active_class_count * dims.b)?;
-    for trial in 0..dims.n {
-        let class = labels[trial] as usize;
+    for (trial, &label) in labels.iter().enumerate().take(dims.n) {
+        let class = label as usize;
         let active_block = active_class_blocks[class].expect("labeled classes are active");
         for basis in 0..dims.b {
             out.add_column_in_place(active_block * dims.b + basis, c.column(trial, basis));
@@ -540,7 +540,7 @@ fn expand_class_solution_rows_into(
 }
 
 fn concat_x_and_s_into(
-    x: &ColMajorMatrix,
+    x: ColMajorMatrixRef<'_>,
     s_flat: &ColMajorMatrix,
     out: &mut ColMajorMatrix,
 ) -> Result<(), StglmError> {
@@ -548,11 +548,20 @@ fn concat_x_and_s_into(
 
     let rows = x.rows();
     out.reset(rows, x.cols() + s_flat.cols())?;
-    for col in 0..x.cols() {
-        let src_offset = col * rows;
-        let dst_offset = col * rows;
-        out.as_mut_slice()[dst_offset..dst_offset + rows]
-            .copy_from_slice(&x.as_slice()[src_offset..src_offset + rows]);
+    if let Some(x_data) = x.as_slice_memory_order() {
+        for col in 0..x.cols() {
+            let src_offset = col * rows;
+            let dst_offset = col * rows;
+            out.as_mut_slice()[dst_offset..dst_offset + rows]
+                .copy_from_slice(&x_data[src_offset..src_offset + rows]);
+        }
+    } else {
+        for col in 0..x.cols() {
+            let dst_offset = col * rows;
+            for row in 0..rows {
+                out.as_mut_slice()[dst_offset + row] = x.value(row, col);
+            }
+        }
     }
     for col in 0..s_flat.cols() {
         let src_offset = col * rows;
@@ -564,8 +573,9 @@ fn concat_x_and_s_into(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_trial_corrections_into(
-    c: &ColMajorTensor3,
+    c: ColMajorTensor3Ref<'_>,
     labels: &[i32],
     dims: ProblemDims,
     opts: FitOptions,
@@ -616,8 +626,9 @@ fn build_trial_corrections_into(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_trial_corrections_scalar(
-    c: &ColMajorTensor3,
+    c: ColMajorTensor3Ref<'_>,
     labels: &[i32],
     dims: ProblemDims,
     opts: FitOptions,

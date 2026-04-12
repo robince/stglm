@@ -1,5 +1,5 @@
 use crate::error::StglmError;
-use crate::matrix::{ColMajorMatrix, ColMajorMatrixRead};
+use crate::matrix::{ColMajorMatrix, ColMajorMatrixRead, ColMajorMatrixRef};
 use crate::scratch::ApplyScratch;
 use crate::setup::{SetupWorkspace, WorkspaceAccess};
 use crate::timing::stglm_debug;
@@ -7,7 +7,7 @@ use crate::types::{FitDiagnostics, ProblemDims};
 
 pub(crate) fn apply_workspace_into(
     workspace: &SetupWorkspace,
-    y: &ColMajorMatrix,
+    y: ColMajorMatrixRef<'_>,
     dims: ProblemDims,
     voxel_chunk_size: usize,
     out_betas: &mut [f64],
@@ -49,7 +49,7 @@ pub(crate) fn apply_workspace_reduced_into_with_scratch<W: WorkspaceAccess>(
         workspace.xc().rows(),
         workspace.xc().cols()
     );
-    let n_chunks = (dims.v + voxel_chunk_size - 1) / voxel_chunk_size;
+    let n_chunks = dims.v.div_ceil(voxel_chunk_size);
     if workspace.valid().iter().any(|&ok| !ok) {
         out_betas.fill(f64::NAN);
     }
@@ -130,7 +130,7 @@ pub(crate) fn apply_workspace_reduced_into_with_scratch<W: WorkspaceAccess>(
 
 fn apply_workspace_with_buffers<W: WorkspaceAccess>(
     workspace: &W,
-    y: &ColMajorMatrix,
+    y: ColMajorMatrixRef<'_>,
     dims: ProblemDims,
     voxel_chunk_size: usize,
     u_proj: &mut ColMajorMatrix,
@@ -150,7 +150,7 @@ fn apply_workspace_with_buffers<W: WorkspaceAccess>(
         workspace.v_flat().rows(),
         workspace.v_flat().cols()
     );
-    let n_chunks = (dims.v + voxel_chunk_size - 1) / voxel_chunk_size;
+    let n_chunks = dims.v.div_ceil(voxel_chunk_size);
     if workspace.valid().iter().any(|&ok| !ok) {
         out_betas.fill(f64::NAN);
     }

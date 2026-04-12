@@ -2,12 +2,18 @@ classdef StglmPreparedPermutationFit < handle
     properties (Access = private)
         handle_
         meta_
+        x_
+        c_
+        y_
     end
 
     methods
-        function obj = StglmPreparedPermutationFit(handle, meta)
+        function obj = StglmPreparedPermutationFit(handle, meta, x, c, y)
             obj.handle_ = handle;
             obj.meta_ = meta;
+            obj.x_ = x;
+            obj.c_ = c;
+            obj.y_ = y;
         end
 
         function [betas, diag] = fit(obj, labels)

@@ -3,7 +3,7 @@ use std::slice;
 use std::{panic, ptr};
 
 use stglm_core::{
-    fit_class_lss, ColMajorMatrix, ColMajorTensor3, FitDiagnostics, FitOptions,
+    fit_class_lss_into, ColMajorMatrixRef, ColMajorTensor3Ref, FitDiagnostics, FitOptions,
     PermutationBatchOptions, PermutationFitDiagnostics, PreparedPermutationProblem, ProblemDims,
     StglmError,
 };
@@ -75,7 +75,7 @@ pub struct StglmPermBatchOptions {
 }
 
 pub struct StglmPermHandle {
-    inner: PreparedPermutationProblem,
+    inner: PreparedPermutationProblem<'static>,
     trial_count: usize,
     basis_count: usize,
     voxel_count: usize,
@@ -357,36 +357,25 @@ fn fit_class_lss_ffi(args: FfiFitArgs) -> Result<(), i32> {
     validate_const_ptr(args.y, y_len)?;
     validate_mut_ptr(args.out_betas, out_len)?;
 
-    let x = ColMajorMatrix::from_vec(
-        args.dims.t,
-        args.dims.p,
-        unsafe { as_const_slice(args.x, x_len) }.to_vec(),
-    )
+    let x = ColMajorMatrixRef::from_slice(args.dims.t, args.dims.p, unsafe {
+        as_const_slice(args.x, x_len)
+    })
     .map_err(map_core_error)?;
-    let c = ColMajorTensor3::from_vec(
-        args.dims.t,
-        args.dims.n,
-        args.dims.b,
-        unsafe { as_const_slice(args.c, c_len) }.to_vec(),
-    )
+    let c = ColMajorTensor3Ref::from_slice(args.dims.t, args.dims.n, args.dims.b, unsafe {
+        as_const_slice(args.c, c_len)
+    })
     .map_err(map_core_error)?;
-    let labels = unsafe { as_const_slice(args.labels, labels_len) }.to_vec();
-    let y = ColMajorMatrix::from_vec(
-        args.dims.t,
-        args.dims.v,
-        unsafe { as_const_slice(args.y, y_len) }.to_vec(),
-    )
+    let labels = unsafe { as_const_slice(args.labels, labels_len) };
+    let y = ColMajorMatrixRef::from_slice(args.dims.t, args.dims.v, unsafe {
+        as_const_slice(args.y, y_len)
+    })
     .map_err(map_core_error)?;
+    let out_betas = unsafe { as_mut_slice(args.out_betas, out_len) };
 
-    let result =
-        fit_class_lss(&x, &c, &labels, &y, dims_core, opts_core).map_err(map_core_error)?;
-    if result.betas.len() != out_len {
-        return Err(STGLM_STATUS_INTERNAL_ERROR);
-    }
-
-    unsafe { as_mut_slice(args.out_betas, out_len) }.copy_from_slice(&result.betas);
+    let diagnostics = fit_class_lss_into(x, c, labels, y, dims_core, opts_core, out_betas)
+        .map_err(map_core_error)?;
     if !args.out_diag.is_null() {
-        write_diag(args.out_diag, map_diag(&result.diagnostics));
+        write_diag(args.out_diag, map_diag(&diagnostics));
     }
     Ok(())
 }
@@ -414,17 +403,18 @@ fn perm_prepare_ffi(
     validate_const_ptr(c, c_len)?;
     validate_const_ptr(y, y_len)?;
 
-    let x = ColMajorMatrix::from_vec(dims.t, dims.p, unsafe { as_const_slice(x, x_len) }.to_vec())
-        .map_err(map_core_error)?;
-    let c = ColMajorTensor3::from_vec(
-        dims.t,
-        dims.n,
-        dims.b,
-        unsafe { as_const_slice(c, c_len) }.to_vec(),
-    )
+    let x = ColMajorMatrixRef::from_slice(dims.t, dims.p, unsafe {
+        as_const_slice::<'static, _>(x, x_len)
+    })
     .map_err(map_core_error)?;
-    let y = ColMajorMatrix::from_vec(dims.t, dims.v, unsafe { as_const_slice(y, y_len) }.to_vec())
-        .map_err(map_core_error)?;
+    let c = ColMajorTensor3Ref::from_slice(dims.t, dims.n, dims.b, unsafe {
+        as_const_slice::<'static, _>(c, c_len)
+    })
+    .map_err(map_core_error)?;
+    let y = ColMajorMatrixRef::from_slice(dims.t, dims.v, unsafe {
+        as_const_slice::<'static, _>(y, y_len)
+    })
+    .map_err(map_core_error)?;
     let opts = FitOptions {
         rank_tol: opts.rank_tol,
         voxel_chunk_size: opts.voxel_chunk_size,
@@ -459,10 +449,13 @@ fn perm_fit_ffi(
     validate_mut_ptr(out_betas, out_len)?;
 
     let labels = unsafe { as_const_slice(labels, labels_len) };
-    let result = handle.inner.fit(labels).map_err(map_core_error)?;
-    unsafe { as_mut_slice(out_betas, out_len) }.copy_from_slice(&result.betas);
+    let out_betas = unsafe { as_mut_slice(out_betas, out_len) };
+    let diagnostics = handle
+        .inner
+        .fit_into(labels, out_betas)
+        .map_err(map_core_error)?;
     if !out_diag.is_null() {
-        write_diag(out_diag, map_diag(&result.diagnostics));
+        write_diag(out_diag, map_diag(&diagnostics));
     }
     Ok(())
 }
@@ -497,14 +490,32 @@ fn perm_fit_many_ffi(
     }
 
     let labelings = unsafe { as_const_slice(labelings, labels_len) };
-    let output = handle
-        .inner
-        .fit_many_with_options(labelings, permutation_count, batch_options)
-        .map_err(map_core_error)?;
     let out_betas_slice = unsafe { as_mut_slice(out_betas, out_len) };
-    out_betas_slice.copy_from_slice(&output.betas);
-    if !out_diags.is_null() {
-        for (index, diag) in output.diagnostics.iter().enumerate() {
+    if out_diags.is_null() {
+        let mut diags = vec![PermutationFitDiagnostics::default(); permutation_count];
+        handle
+            .inner
+            .fit_many_into_with_options(
+                labelings,
+                permutation_count,
+                out_betas_slice,
+                &mut diags,
+                batch_options,
+            )
+            .map_err(map_core_error)?;
+    } else {
+        let mut diags = vec![PermutationFitDiagnostics::default(); permutation_count];
+        handle
+            .inner
+            .fit_many_into_with_options(
+                labelings,
+                permutation_count,
+                out_betas_slice,
+                &mut diags,
+                batch_options,
+            )
+            .map_err(map_core_error)?;
+        for (index, diag) in diags.iter().enumerate() {
             unsafe {
                 *out_diags.add(index) = map_perm_diag(diag);
             }

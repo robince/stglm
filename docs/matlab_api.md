@@ -93,6 +93,9 @@ perm = stglm_prepare_permutation_fit(X, C, Y, opts);
 ```
 
 Takes the same inputs as `stglm_fit` except `labels`. Returns a `StglmPreparedPermutationFit` handle object.
+The handle retains references to the input arrays so Rust can borrow Matlab-owned
+memory without copying it. Treat `X`, `C`, and `Y` as read-only for the lifetime
+of the prepared handle.
 
 ### Single Permutation Fit
 

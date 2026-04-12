@@ -12,5 +12,5 @@ if exist('stglm_perm_mex', 'file') ~= 3
 end
 
 [handle, meta] = stglm_perm_mex('prepare', X, C, Y, opts);
-perm = StglmPreparedPermutationFit(handle, meta);
+perm = StglmPreparedPermutationFit(handle, meta, X, C, Y);
 end

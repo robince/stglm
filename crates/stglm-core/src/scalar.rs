@@ -1,5 +1,5 @@
 use crate::error::StglmError;
-use crate::matrix::ColMajorMatrix;
+use crate::matrix::ColMajorMatrixRef;
 use crate::scratch::ApplyScratch;
 use crate::setup::build_workspace_for_problem;
 use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
@@ -13,7 +13,7 @@ use crate::workspace::WorkspaceProblem;
 pub(crate) fn fit_scalar<P: WorkspaceProblem>(
     problem: &P,
     labels: &[i32],
-    y: &ColMajorMatrix,
+    y: ColMajorMatrixRef<'_>,
     dims: ProblemDims,
     opts: FitOptions,
 ) -> Result<FitOutput, StglmError> {
@@ -29,7 +29,7 @@ pub(crate) fn fit_scalar<P: WorkspaceProblem>(
 pub(crate) fn fit_scalar_into<P: WorkspaceProblem>(
     problem: &P,
     labels: &[i32],
-    y: &ColMajorMatrix,
+    y: ColMajorMatrixRef<'_>,
     dims: ProblemDims,
     opts: FitOptions,
     out_betas: &mut [f64],
@@ -65,8 +65,8 @@ pub(crate) fn fit_scalar_into<P: WorkspaceProblem>(
     }
     let apply_timer = TimingGuard::start();
     let diagnostics = if opts.use_reduced_apply {
-        let xty = problem.x().transpose_gemm(y)?;
-        let cty = problem.c_flat().transpose_gemm(y)?;
+        let xty = problem.x().transpose_gemm(&y)?;
+        let cty = problem.c_flat().transpose_gemm(&y)?;
         let mut scratch = ApplyScratch::default();
         crate::apply::apply_workspace_reduced_into_with_scratch(
             &workspace,
