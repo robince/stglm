@@ -5,6 +5,7 @@ use crate::error::StglmError;
 use crate::matrix::{ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::scalar::{fit_scalar, fit_scalar_into};
 use crate::scratch::ApplyScratch;
+use crate::segmented_c::build_reduced_cache_matrices;
 use crate::setup::build_workspace_for_problem;
 use crate::timing::{enabled as timing_enabled, stglm_debug, TimingGuard};
 use crate::types::{FitDiagnostics, FitOptions, FitOutput, ProblemDims};
@@ -128,8 +129,7 @@ pub(crate) fn fit_problem_into<P: WorkspaceProblem>(
     }
     let apply_timer = TimingGuard::start();
     let diagnostics = if opts.use_reduced_apply {
-        let xty = problem.x().transpose_gemm(&y)?;
-        let cty = problem.c_flat().transpose_gemm(&y)?;
+        let (xty, cty) = build_reduced_cache_matrices(problem, y, opts.voxel_chunk_size)?;
         let mut scratch = ApplyScratch::default();
         apply_workspace_reduced_into_with_scratch(
             &workspace,
@@ -163,11 +163,15 @@ pub(crate) fn fit_problem_into<P: WorkspaceProblem>(
 mod tests {
     use super::fit_class_lss;
     use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
-    use crate::scalar::test_hooks::{reset_scalar_dispatch_count, scalar_dispatch_count};
+    use crate::scalar::test_hooks::{
+        reset_scalar_dispatch_count, scalar_dispatch_count, scalar_dispatch_lock,
+    };
+    use crate::segmented_c::{with_test_reduced_cty_strategy, ReducedCtyStrategy};
     use crate::types::{FitOptions, ProblemDims};
 
     #[test]
     fn dispatches_basis_one_inputs_to_scalar_path() {
+        let _lock = scalar_dispatch_lock().lock().unwrap();
         reset_scalar_dispatch_count();
 
         let dims = ProblemDims {
@@ -185,5 +189,60 @@ mod tests {
         fit_class_lss(&x, &c, &[0, 0], &y, dims, FitOptions::default()).unwrap();
 
         assert_eq!(scalar_dispatch_count(), 1);
+    }
+
+    #[test]
+    fn segmented_reduced_cache_matches_dense_block_fit() {
+        let dims = ProblemDims {
+            t: 8,
+            p: 1,
+            n: 4,
+            b: 2,
+            k: 2,
+            v: 2,
+        };
+        let x = ColMajorMatrix::from_vec(8, 1, vec![1.0; 8]).unwrap();
+        let c = ColMajorTensor3::from_vec(
+            8,
+            4,
+            2,
+            vec![
+                1.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, 0.4, 0.0, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.2, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 0.0, 1.0, 0.3, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.2, 0.0, //
+                0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let y = ColMajorMatrix::from_vec(
+            8,
+            2,
+            vec![
+                0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, //
+                1.1, 1.0, 0.9, 0.8, 0.7, 0.6, 0.5, 0.4,
+            ],
+        )
+        .unwrap();
+        let labels = [0, 1, 0, 1];
+        let mut opts = FitOptions::default();
+        opts.use_reduced_apply = true;
+
+        let dense = with_test_reduced_cty_strategy(ReducedCtyStrategy::Dense, || {
+            fit_class_lss(&x, &c, &labels, &y, dims, opts)
+        })
+        .unwrap();
+        let segmented = with_test_reduced_cty_strategy(ReducedCtyStrategy::Segmented, || {
+            fit_class_lss(&x, &c, &labels, &y, dims, opts)
+        })
+        .unwrap();
+
+        assert_eq!(dense.diagnostics, segmented.diagnostics);
+        for (lhs, rhs) in dense.betas.iter().zip(segmented.betas.iter()) {
+            assert!((lhs - rhs).abs() <= 1e-8, "{lhs} != {rhs}");
+        }
     }
 }

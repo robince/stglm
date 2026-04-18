@@ -11,6 +11,7 @@ use crate::input::{derive_class_count, validate_fixed_problem_inputs, FixedProbl
 use crate::matrix::{ColMajorMatrix, ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::npy::NpyWriter;
 use crate::scratch::FitScratch;
+use crate::segmented_c::build_reduced_cache_matrices;
 use crate::setup::build_workspace_for_problem_in_scratch;
 use crate::types::{
     FitOptions, PermutationBatchOptions, PermutationBatchOutput, PermutationFitDiagnostics,
@@ -18,7 +19,7 @@ use crate::types::{
     STGLM_STATUS_INVALID_LABEL, STGLM_STATUS_INVALID_OPTION, STGLM_STATUS_NONFINITE_INPUT,
     STGLM_STATUS_OK, STGLM_STATUS_SHAPE_MISMATCH,
 };
-use crate::workspace::{PreparedProblemData, WorkspaceProblem};
+use crate::workspace::PreparedProblemData;
 
 static OPENBLAS_THREAD_GUARD: Mutex<()> = Mutex::new(());
 
@@ -104,8 +105,7 @@ impl<'a> PreparedPermutationProblem<'a> {
         let y = y.into();
         let fixed_dims = validate_fixed_problem_inputs(x, c, y, opts)?;
         let problem = PreparedProblemData::new(x, c)?;
-        let xty = problem.x().transpose_gemm(&y)?;
-        let cty = problem.c_flat().transpose_gemm(&y)?;
+        let (xty, cty) = build_reduced_cache_matrices(&problem, y, opts.voxel_chunk_size)?;
         Ok(Self {
             problem,
             xty,
@@ -726,6 +726,61 @@ fn build_ranges(permutation_count: usize, block_size: usize) -> Vec<PermutationR
         start = end;
     }
     ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use approx::assert_relative_eq;
+
+    use super::PreparedPermutationProblem;
+    use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+    use crate::segmented_c::{with_test_reduced_cty_strategy, ReducedCtyStrategy};
+    use crate::types::FitOptions;
+
+    #[test]
+    fn segmented_prepare_matches_dense_prepare() {
+        let x = ColMajorMatrix::from_vec(6, 1, vec![1.0; 6]).unwrap();
+        let c = ColMajorTensor3::from_vec(
+            6,
+            4,
+            1,
+            vec![
+                1.0, 0.2, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.3, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.2, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0, 0.1, 0.0,
+            ],
+        )
+        .unwrap();
+        let y = ColMajorMatrix::from_vec(
+            6,
+            2,
+            vec![
+                0.2, 0.4, 0.6, 0.8, 1.0, 1.2, //
+                1.0, 0.9, 0.8, 0.7, 0.6, 0.5,
+            ],
+        )
+        .unwrap();
+        let labels = [0, 1, 0, 1];
+
+        let dense = with_test_reduced_cty_strategy(ReducedCtyStrategy::Dense, || {
+            PreparedPermutationProblem::new(&x, &c, &y, FitOptions::default())
+        })
+        .unwrap();
+        let segmented = with_test_reduced_cty_strategy(ReducedCtyStrategy::Segmented, || {
+            PreparedPermutationProblem::new(&x, &c, &y, FitOptions::default())
+        })
+        .unwrap();
+
+        let dense_fit = dense.fit(&labels).unwrap();
+        let segmented_fit = segmented.fit(&labels).unwrap();
+
+        assert_eq!(dense_fit.dims, segmented_fit.dims);
+        assert_eq!(dense_fit.diagnostics, segmented_fit.diagnostics);
+        for (lhs, rhs) in dense_fit.betas.iter().zip(segmented_fit.betas.iter()) {
+            assert_relative_eq!(lhs, rhs, epsilon = 1e-8);
+        }
+    }
 }
 
 fn write_diag_row(

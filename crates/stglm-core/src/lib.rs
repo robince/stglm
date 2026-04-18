@@ -8,6 +8,7 @@ mod npy;
 pub mod permutation;
 pub(crate) mod scalar;
 pub(crate) mod scratch;
+pub(crate) mod segmented_c;
 pub(crate) mod setup;
 pub(crate) mod timing;
 pub mod types;

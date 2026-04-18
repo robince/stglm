@@ -26,6 +26,41 @@ On Windows (PowerShell):
 matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
 ```
 
+### Runtime Knobs
+
+Important runtime controls:
+
+- `STGLM_REDUCED_CTY_MODE`
+  - selects how reduced-apply builds `C'Y`
+  - supported values: `dense`, `segmented`
+  - default is `segmented`
+  - useful when comparing the sparse/segmented `C` path against the dense baseline
+- `num_threads`
+  - permutation batch option on prepared handles
+  - controls the outer Rust thread pool for `fit_many(...)` and `fit_many(..., 'output', 'npy')`
+  - exposed in Matlab/Python/FFI batch APIs
+- `block_size`
+  - permutation batch option on prepared handles
+  - controls how many permutations are grouped into one scheduling block
+  - affects both load balancing and I/O behavior, so benchmark it rather than assuming smaller is better
+- MATLAB BLAS thread pinning during benchmarks
+  - `build_mex` links the MEX build against MATLAB's own BLAS/LAPACK, not OpenBLAS
+  - for Matlab benchmarking, pin BLAS threads with `maxNumCompThreads(1)` when you want to measure outer permutation threading cleanly
+
+Example environment override:
+
+```bash
+STGLM_REDUCED_CTY_MODE=dense cargo test -p stglm-core --tests
+```
+
+From Matlab:
+
+```matlab
+setenv('STGLM_REDUCED_CTY_MODE', 'dense');
+addpath('matlab');
+build_mex;
+```
+
 ## Python
 
 The Python package is built with `maturin` from the Rust crate in
@@ -110,6 +145,15 @@ addpath('matlab');
 data = load('my_dataset.mat');  % expects X, C, labels, Y, optional opts/reference_betas
 result = stglm_smoke_real_data(data);
 ```
+
+Matlab benchmark modes in [`matlab/compare_matlab_vs_rust_apply.m`](/Users/robince/code/stglm/matlab/compare_matlab_vs_rust_apply.m):
+
+- `scientific_end_to_end`
+  - full observed-fit and permutation comparison across Matlab and Rust paths
+  - use this when deciding what to run scientifically
+- `kernel_microbenchmark`
+  - prepares one real session and runs the controlled Rust permutation thread sweep only
+  - use this when tuning `num_threads`, `block_size`, `output`, and MATLAB BLAS thread pinning
 
 Generate a deterministic simulated dataset and run the Matlab smoke path:
 

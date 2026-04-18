@@ -1,6 +1,19 @@
 %% compare_matlab_vs_rust_apply.m
 % Compare the current MATLAB baseline, the current Rust/MEX stglm path,
-% and three MATLAB apply variants on a single real session:
+% and three MATLAB apply variants on a single real session.
+%
+% Benchmark modes:
+%
+%   1. scientific_end_to_end
+%      - full session preprocessing
+%      - observed-fit comparisons
+%      - permutation comparisons
+%      - intended for scientific workflow decisions
+%
+%   2. kernel_microbenchmark
+%      - full session preprocessing
+%      - prepared Rust permutation thread sweep only
+%      - intended for kernel/runtime tuning, not end-to-end comparisons
 %
 %   1. Current MATLAB baseline
 %      - build N per-trial pseudoinverse rows
@@ -47,15 +60,28 @@ ppc_repo = '/Users/robince/Documents/git/PPC_directional_tuning/robince';
 ensure_external_repo_on_path(ppc_repo);
 
 project_record_filename = 'ProjectRecord_paper.json';
+benchmark_mode = 'scientific_end_to_end'; % 'scientific_end_to_end' or 'kernel_microbenchmark'
 n_timing_runs = 3;
 n_perms       = 10;
 rank_tol      = 1e-10;
 voxel_chunk_size = 4096;
 matlab_cache_chunk_size = Inf; % Set to Inf (or <= 0) for monolithic X'Y/C'Y cache GEMMs.
 time_current_baseline = false; % Set true to re-time the legacy MATLAB baseline phases.
-run_threading_sweep = true; % Set true to benchmark stglm permutation batching across thread counts.
+run_threading_sweep = true; % Used in scientific_end_to_end mode only.
 threading_sweep_perms = 40;
 threading_sweep_threads = [1, 2, 4, 8];
+threading_sweep_block_size = 1; % Fix block size so the sweep isolates num_threads rather than the auto heuristic.
+threading_sweep_output = 'npy'; % Use 'npy' to avoid returning a huge in-memory MATLAB tensor during the sweep.
+threading_sweep_prepare_repeats = 3;
+threading_sweep_limit_matlab_threads = true; % Clamp MATLAB BLAS/LAPACK threads during the outer thread sweep.
+threading_sweep_matlab_threads = 1;
+
+run_scientific_end_to_end = strcmp(benchmark_mode, 'scientific_end_to_end');
+run_kernel_microbenchmark = strcmp(benchmark_mode, 'kernel_microbenchmark');
+if ~(run_scientific_end_to_end || run_kernel_microbenchmark)
+    error('compare_matlab_vs_rust_apply:mode', ...
+        'benchmark_mode must be ''scientific_end_to_end'' or ''kernel_microbenchmark''.');
+end
 
 %% Select a single GLM file to define the session
 glm_output_dir = get_user_data_path('pathType', 'glm');
@@ -104,6 +130,7 @@ scaling_method = get_analysis_parameter(analysis_parameters, 'scaling_method', '
 %% PHASE 1 (untimed): preprocessing — shared by all approaches
 %% =========================================================================
 fprintf('--- Phase 1: preprocessing (untimed) ---\n');
+fprintf('  Benchmark mode: %s\n', benchmark_mode);
 if isfinite(matlab_cache_chunk_size) && matlab_cache_chunk_size > 0
     fprintf('  MATLAB cache chunk size: %d voxels\n', matlab_cache_chunk_size);
 else
@@ -114,9 +141,18 @@ if time_current_baseline
 else
 fprintf('  Legacy baseline timing: disabled\n');
 end
-if run_threading_sweep
-    fprintf('  Threading sweep: enabled (%d perms, threads = [%s])\n', ...
-        threading_sweep_perms, num2str(threading_sweep_threads));
+if run_kernel_microbenchmark
+    fprintf('  Scientific comparison phases: skipped in kernel_microbenchmark mode\n');
+    fprintf('  Kernel microbenchmark thread sweep: enabled (%d perms, threads = [%s], block_size = %d, output = %s)\n', ...
+        threading_sweep_perms, num2str(threading_sweep_threads), threading_sweep_block_size, threading_sweep_output);
+elseif run_threading_sweep
+    fprintf('  Threading sweep: enabled (%d perms, threads = [%s], block_size = %d, output = %s)\n', ...
+        threading_sweep_perms, num2str(threading_sweep_threads), threading_sweep_block_size, threading_sweep_output);
+    if threading_sweep_limit_matlab_threads
+        fprintf('  Threading sweep MATLAB BLAS threads: forced to %d\n', threading_sweep_matlab_threads);
+    else
+        fprintf('  Threading sweep MATLAB BLAS threads: unchanged\n');
+    end
 else
     fprintf('  Threading sweep: disabled\n');
 end
@@ -158,61 +194,62 @@ fprintf('  T=%d, N_modeled=%d, n_dirs=%d, n_voxels=%d\n\n', ...
 %% =========================================================================
 %% PHASE 2 (timed): current approach — observed fit
 %% =========================================================================
-design_pinv_row = build_pinv_rows(modeled_trial_dirs, ...
-    trial_regressors_canonical, nuisance_regressors, n_dirs);
-current_betas = design_pinv_row * Y;
+if run_scientific_end_to_end
+    design_pinv_row = build_pinv_rows(modeled_trial_dirs, ...
+        trial_regressors_canonical, nuisance_regressors, n_dirs);
+    current_betas = design_pinv_row * Y;
 
-fprintf('--- Phase 2: current approach, observed fit ---\n');
-if time_current_baseline
-    t_current = zeros(n_timing_runs, 1);
-    for run_idx = 1:n_timing_runs
-        tic_build = tic;
-        design_pinv_row = build_pinv_rows(modeled_trial_dirs, ...
-            trial_regressors_canonical, nuisance_regressors, n_dirs);
-        t_build = toc(tic_build);
+    fprintf('--- Phase 2: current approach, observed fit ---\n');
+    if time_current_baseline
+        t_current = zeros(n_timing_runs, 1);
+        for run_idx = 1:n_timing_runs
+            tic_build = tic;
+            design_pinv_row = build_pinv_rows(modeled_trial_dirs, ...
+                trial_regressors_canonical, nuisance_regressors, n_dirs);
+            t_build = toc(tic_build);
 
-        tic_fit = tic;
-        current_betas = design_pinv_row * Y;
-        t_fit = toc(tic_fit);
+            tic_fit = tic;
+            current_betas = design_pinv_row * Y;
+            t_fit = toc(tic_fit);
 
-        t_current(run_idx) = t_build + t_fit;
-        fprintf('  Run %d: %.2f s  (build: %.2f s, GEMM: %.2f s)\n', ...
-            run_idx, t_current(run_idx), t_build, t_fit);
+            t_current(run_idx) = t_build + t_fit;
+            fprintf('  Run %d: %.2f s  (build: %.2f s, GEMM: %.2f s)\n', ...
+                run_idx, t_current(run_idx), t_build, t_fit);
+        end
+        fprintf('  Mean: %.2f s  Std: %.2f s\n\n', mean(t_current), std(t_current));
+    else
+        t_current = nan(n_timing_runs, 1);
+        fprintf('  Skipped timed legacy baseline runs (time_current_baseline=false)\n\n');
     end
-    fprintf('  Mean: %.2f s  Std: %.2f s\n\n', mean(t_current), std(t_current));
-else
-    t_current = nan(n_timing_runs, 1);
-    fprintf('  Skipped timed legacy baseline runs (time_current_baseline=false)\n\n');
-end
 
-%% =========================================================================
-%% PHASE 3 (timed): Rust/MEX stglm observed fit
-%% =========================================================================
-[betas_stglm, diag_stglm] = stglm_fit(X_stglm, C_stglm, labels_stglm, Y, struct('voxel_chunk_size', voxel_chunk_size));
-[betas_stglm_reduced, ~] = stglm_fit(X_stglm, C_stglm, labels_stglm, Y, ...
-    struct('use_reduced_apply', 1.0, 'voxel_chunk_size', voxel_chunk_size));
-
-fprintf('--- Phase 3: stglm (Rust/MEX), observed fit ---\n');
-t_stglm = zeros(n_timing_runs, 1);
-t_stglm_reduced = zeros(n_timing_runs, 1);
-for run_idx = 1:n_timing_runs
-    tic_stglm = tic;
+    %% =========================================================================
+    %% PHASE 3 (timed): Rust/MEX stglm observed fit
+    %% =========================================================================
     [betas_stglm, diag_stglm] = stglm_fit(X_stglm, C_stglm, labels_stglm, Y, struct('voxel_chunk_size', voxel_chunk_size));
-    t_stglm(run_idx) = toc(tic_stglm);
-    tic_stglm = tic;
-    [betas_stglm_reduced, diag_stglm_reduced] = stglm_fit(...
-        X_stglm, C_stglm, labels_stglm, Y, ...
+    [betas_stglm_reduced, ~] = stglm_fit(X_stglm, C_stglm, labels_stglm, Y, ...
         struct('use_reduced_apply', 1.0, 'voxel_chunk_size', voxel_chunk_size));
-    t_stglm_reduced(run_idx) = toc(tic_stglm);
-    fprintf('  Run %d: dense %.2f s, reduced %.2f s\n', ...
-        run_idx, t_stglm(run_idx), t_stglm_reduced(run_idx));
-end
-fprintf('  Dense mean: %.2f s  Std: %.2f s\n', mean(t_stglm), std(t_stglm));
-fprintf('  Reduced mean: %.2f s  Std: %.2f s\n', mean(t_stglm_reduced), std(t_stglm_reduced));
-fprintf('  Dense diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n', ...
-    diag_stglm.invalid_trial_count, diag_stglm.rank, diag_stglm.rcond_estimate);
-fprintf('  Reduced diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n\n', ...
-    diag_stglm_reduced.invalid_trial_count, diag_stglm_reduced.rank, diag_stglm_reduced.rcond_estimate);
+
+    fprintf('--- Phase 3: stglm (Rust/MEX), observed fit ---\n');
+    t_stglm = zeros(n_timing_runs, 1);
+    t_stglm_reduced = zeros(n_timing_runs, 1);
+    for run_idx = 1:n_timing_runs
+        tic_stglm = tic;
+        [betas_stglm, diag_stglm] = stglm_fit(X_stglm, C_stglm, labels_stglm, Y, struct('voxel_chunk_size', voxel_chunk_size));
+        t_stglm(run_idx) = toc(tic_stglm);
+        tic_stglm = tic;
+        [betas_stglm_reduced, diag_stglm_reduced] = stglm_fit(...
+            X_stglm, C_stglm, labels_stglm, Y, ...
+            struct('use_reduced_apply', 1.0, 'voxel_chunk_size', voxel_chunk_size));
+        t_stglm_reduced(run_idx) = toc(tic_stglm);
+        fprintf('  Run %d: dense %.2f s, reduced %.2f s\n', ...
+            run_idx, t_stglm(run_idx), t_stglm_reduced(run_idx));
+    end
+    fprintf('  Dense mean: %.2f s  Std: %.2f s\n', mean(t_stglm), std(t_stglm));
+    fprintf('  Reduced mean: %.2f s  Std: %.2f s\n', mean(t_stglm_reduced), std(t_stglm_reduced));
+    fprintf('  Dense diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n', ...
+        diag_stglm.invalid_trial_count, diag_stglm.rank, diag_stglm.rcond_estimate);
+    fprintf('  Reduced diagnostics: invalid_trials=%d, rank=%d, rcond=%.3g\n\n', ...
+        diag_stglm_reduced.invalid_trial_count, diag_stglm_reduced.rank, diag_stglm_reduced.rcond_estimate);
 
 %% =========================================================================
 %% PHASE 4 (timed): MATLAB apply variants — observed fit
@@ -426,22 +463,29 @@ fprintf('  Reduced per-perm: %.2f ± %.2f s  Total: %.2f s  (+ %.2f s prepare)\n
     mean(t_matlab_reduced_perms), std(t_matlab_reduced_perms), sum(t_matlab_reduced_perms), t_prepare_matlab);
 fprintf('                   [build %.2f, setup %.2f, apply %.2f]\n\n', ...
     mean(t_matlab_reduced_perm_build), mean(t_matlab_reduced_perm_setup), mean(t_matlab_reduced_perm_apply));
+end
 
 %% =========================================================================
 %% PHASE 8 (optional, timed): stglm permutation threading sweep
 %% =========================================================================
 threading_summary = struct();
-threading_summary.enabled = run_threading_sweep;
+threading_summary.enabled = run_kernel_microbenchmark || run_threading_sweep;
 threading_summary.has_matlab_parallel = false;
 threading_summary.threads = threading_sweep_threads;
 threading_summary.permutation_count = threading_sweep_perms;
-threading_summary.prepare_time = nan;
+threading_summary.block_size = threading_sweep_block_size;
+threading_summary.output = threading_sweep_output;
+threading_summary.prepare_times = nan(1, threading_sweep_prepare_repeats);
+threading_summary.prepare_mean = nan;
+threading_summary.prepare_std = nan;
 threading_summary.total_times = nan(size(threading_sweep_threads));
 threading_summary.per_perm_times = nan(size(threading_sweep_threads));
 threading_summary.status_sums = nan(size(threading_sweep_threads));
-threading_summary.max_abs_diff_vs_single = nan(size(threading_sweep_threads));
+threading_summary.max_abs_diff_last_perm_vs_single = nan(size(threading_sweep_threads));
+threading_summary.matlab_thread_count_before = nan;
+threading_summary.matlab_thread_count_during = nan;
 
-if run_threading_sweep
+if threading_summary.enabled
     fprintf('--- Phase 8: stglm permutation threading sweep (%d permutations) ---\n', threading_sweep_perms);
     fprintf('  MATLAB reduced threading sweep skipped: no permutation multiprocessing implementation found in this script.\n');
 
@@ -452,33 +496,73 @@ if run_threading_sweep
     end
     sweep_labelings = int32(modeled_trial_dirs(sweep_perm_indices) - 1);
 
-    tic_prepare = tic;
-    sweep_handle = stglm_prepare_permutation_fit(X_stglm, C_stglm, Y, struct('voxel_chunk_size', voxel_chunk_size));
-    threading_summary.prepare_time = toc(tic_prepare);
-    fprintf('  Prepare time: %.2f s\n', threading_summary.prepare_time);
+    matlab_thread_cleanup = [];
+    if threading_sweep_limit_matlab_threads
+        [matlab_thread_cleanup, threading_summary.matlab_thread_count_before] = maybe_limit_matlab_threads(threading_sweep_matlab_threads);
+        threading_summary.matlab_thread_count_during = threading_sweep_matlab_threads;
+        fprintf('  MATLAB BLAS/LAPACK threads: %d -> %d for sweep\n', ...
+            threading_summary.matlab_thread_count_before, threading_summary.matlab_thread_count_during);
+    else
+        threading_summary.matlab_thread_count_before = current_matlab_thread_count();
+        threading_summary.matlab_thread_count_during = threading_summary.matlab_thread_count_before;
+        fprintf('  MATLAB BLAS/LAPACK threads: unchanged at %d\n', threading_summary.matlab_thread_count_during);
+    end
 
-    warmup_threads = threading_sweep_threads(1);
-    sweep_handle.fit_many(sweep_labelings(:, 1:min(2, threading_sweep_perms)), struct('num_threads', warmup_threads));
+    sweep_handle = [];
+    for prepare_idx = 1:threading_sweep_prepare_repeats
+        tic_prepare = tic;
+        next_handle = stglm_prepare_permutation_fit(X_stglm, C_stglm, Y, struct('voxel_chunk_size', voxel_chunk_size));
+        threading_summary.prepare_times(prepare_idx) = toc(tic_prepare);
+        if prepare_idx > 1
+            delete(sweep_handle);
+        end
+        sweep_handle = next_handle;
+    end
+    threading_summary.prepare_mean = mean(threading_summary.prepare_times);
+    threading_summary.prepare_std = std(threading_summary.prepare_times);
+    fprintf('  Prepare time: %.2f ± %.2f s over %d runs\n', ...
+        threading_summary.prepare_mean, threading_summary.prepare_std, threading_sweep_prepare_repeats);
 
-    baseline_betas = [];
+    sweep_handle.fit(sweep_labelings(:, 1));
+
     baseline_status = [];
+    baseline_last_perm = [];
     for ti = 1:numel(threading_sweep_threads)
         thread_count = threading_sweep_threads(ti);
+        sweep_opts = struct( ...
+            'num_threads', thread_count, ...
+            'block_size', threading_sweep_block_size, ...
+            'output', threading_sweep_output);
         tic_batch = tic;
-        [betas_batch, diag_batch] = sweep_handle.fit_many(sweep_labelings, struct('num_threads', thread_count));
+        if strcmp(threading_sweep_output, 'memory')
+            [betas_batch, diag_batch] = sweep_handle.fit_many(sweep_labelings, sweep_opts);
+            last_perm = betas_batch(:, :, :, end);
+            status_values = [diag_batch.status];
+        elseif strcmp(threading_sweep_output, 'npy')
+            tmp_path = [tempname '.npy'];
+            cleanup_tmp = onCleanup(@() deleteTemporaryOutputs({tmp_path, diagnostics_path_for_npy(tmp_path)})); %#ok<NASGU>
+            sweep_opts.path = tmp_path;
+            desc = sweep_handle.fit_many(sweep_labelings, sweep_opts);
+            diag_batch = stglm_load_permutation_diagnostics(desc.diagnostics_path);
+            [mapped, ~] = stglm_npy_mmap(desc.path);
+            last_perm = mapped(:, :, :, end);
+            status_values = [diag_batch.status];
+        else
+            error('compare_matlab_vs_rust_apply:threadingSweepOutput', ...
+                'Unsupported threading_sweep_output ''%s''.', threading_sweep_output);
+        end
         batch_time = toc(tic_batch);
-        status_values = [diag_batch.status];
 
         threading_summary.total_times(ti) = batch_time;
         threading_summary.per_perm_times(ti) = batch_time / threading_sweep_perms;
         threading_summary.status_sums(ti) = sum(double(status_values));
 
         if ti == 1
-            baseline_betas = betas_batch;
             baseline_status = status_values;
-            threading_summary.max_abs_diff_vs_single(ti) = 0;
+            baseline_last_perm = double(last_perm);
+            threading_summary.max_abs_diff_last_perm_vs_single(ti) = 0;
         else
-            threading_summary.max_abs_diff_vs_single(ti) = max(abs(betas_batch(:) - baseline_betas(:)));
+            threading_summary.max_abs_diff_last_perm_vs_single(ti) = max(abs(double(last_perm(:)) - baseline_last_perm(:)));
             if ~isequal(status_values, baseline_status)
                 warning('compare_matlab_vs_rust_apply:threadingStatusMismatch', ...
                     'fit_many status rows changed between 1 thread and %d threads.', thread_count);
@@ -493,86 +577,94 @@ if run_threading_sweep
         if ti == 1
             fprintf('  (baseline)\n');
         else
-            fprintf('  speedup %.2fx  max|diff| %.3g\n', ...
+            fprintf('  speedup %.2fx  max|last perm diff| %.3g\n', ...
                 threading_summary.total_times(1) / threading_summary.total_times(ti), ...
-                threading_summary.max_abs_diff_vs_single(ti));
+                threading_summary.max_abs_diff_last_perm_vs_single(ti));
         end
     end
     delete(sweep_handle);
+    clear matlab_thread_cleanup;
     fprintf('\n');
 end
 
 %% =========================================================================
 %% PERMUTATION BETA COMPARISON (spot-check last permutation)
 %% =========================================================================
-fprintf('--- Permutation beta comparison (last perm) ---\n');
-perm_stglm_last          = squeeze(perm_betas_stglm(:, 1, :));
-perm_matlab_semi_reduced_last  = double(perm_betas_matlab_semi_reduced);
-perm_matlab_reduced_last = double(perm_betas_matlab_reduced);
-perm_cur_last            = perm_betas_current;
+if run_scientific_end_to_end
+    fprintf('--- Permutation beta comparison (last perm) ---\n');
+    perm_stglm_last          = squeeze(perm_betas_stglm(:, 1, :));
+    perm_matlab_semi_reduced_last  = double(perm_betas_matlab_semi_reduced);
+    perm_matlab_reduced_last = double(perm_betas_matlab_reduced);
+    perm_cur_last            = perm_betas_current;
 
-valid_perm = all(isfinite(perm_cur_last), 1) ...
-    & all(isfinite(perm_stglm_last), 1) ...
-    & all(isfinite(perm_matlab_semi_reduced_last), 1) ...
-    & all(isfinite(perm_matlab_reduced_last), 1);
-if any(valid_perm)
-    pc = perm_cur_last(:, valid_perm);
-    ps = perm_stglm_last(:, valid_perm);
-    psr = perm_matlab_semi_reduced_last(:, valid_perm);
-    pr = perm_matlab_reduced_last(:, valid_perm);
-    print_beta_compare('Rust stglm', pc, ps);
-    print_beta_compare('MATLAB semi-reduced', pc, psr);
-    print_beta_compare('MATLAB reduced', pc, pr);
-    fprintf('\n');
+    valid_perm = all(isfinite(perm_cur_last), 1) ...
+        & all(isfinite(perm_stglm_last), 1) ...
+        & all(isfinite(perm_matlab_semi_reduced_last), 1) ...
+        & all(isfinite(perm_matlab_reduced_last), 1);
+    if any(valid_perm)
+        pc = perm_cur_last(:, valid_perm);
+        ps = perm_stglm_last(:, valid_perm);
+        psr = perm_matlab_semi_reduced_last(:, valid_perm);
+        pr = perm_matlab_reduced_last(:, valid_perm);
+        print_beta_compare('Rust stglm', pc, ps);
+        print_beta_compare('MATLAB semi-reduced', pc, psr);
+        print_beta_compare('MATLAB reduced', pc, pr);
+        fprintf('\n');
+    end
 end
 
 %% =========================================================================
 %% TIMING SUMMARY
 %% =========================================================================
-fprintf('=== TIMING SUMMARY ===\n');
-fprintf('  Observed fit (%d runs):\n', n_timing_runs);
-if time_current_baseline
-    fprintf('    Current (N pinv + GEMM):     %.2f ± %.2f s\n', mean(t_current), std(t_current));
-else
-    fprintf('    Current (N pinv + GEMM):     skipped\n');
-end
-fprintf('    Rust stglm dense:            %.2f ± %.2f s\n', mean(t_stglm), std(t_stglm));
-fprintf('    Rust stglm reduced:          %.2f ± %.2f s\n', mean(t_stglm_reduced), std(t_stglm_reduced));
-fprintf('    MATLAB dense:                %.2f ± %.2f s\n', mean(t_matlab_dense), std(t_matlab_dense));
-fprintf('    MATLAB semi-reduced:         %.2f ± %.2f s\n', mean(t_matlab_semi_reduced), std(t_matlab_semi_reduced));
-fprintf('    MATLAB reduced:               %.2f ± %.2f s\n', mean(t_matlab_reduced), std(t_matlab_reduced));
-if time_current_baseline
-    fprintf('    Rust dense speedup:          %.1fx\n', mean(t_current) / mean(t_stglm));
-    fprintf('    Rust reduced speedup:        %.1fx\n', mean(t_current) / mean(t_stglm_reduced));
-    fprintf('    MATLAB dense vs current:     %.1fx\n', mean(t_current) / mean(t_matlab_dense));
-    fprintf('    MATLAB semi-reduced vs current: %.1fx\n', mean(t_current) / mean(t_matlab_semi_reduced));
-    fprintf('    MATLAB reduced vs current:   %.1fx\n', mean(t_current) / mean(t_matlab_reduced));
-end
+if run_scientific_end_to_end
+    fprintf('=== TIMING SUMMARY ===\n');
+    fprintf('  Observed fit (%d runs):\n', n_timing_runs);
+    if time_current_baseline
+        fprintf('    Current (N pinv + GEMM):     %.2f ± %.2f s\n', mean(t_current), std(t_current));
+    else
+        fprintf('    Current (N pinv + GEMM):     skipped\n');
+    end
+    fprintf('    Rust stglm dense:            %.2f ± %.2f s\n', mean(t_stglm), std(t_stglm));
+    fprintf('    Rust stglm reduced:          %.2f ± %.2f s\n', mean(t_stglm_reduced), std(t_stglm_reduced));
+    fprintf('    MATLAB dense:                %.2f ± %.2f s\n', mean(t_matlab_dense), std(t_matlab_dense));
+    fprintf('    MATLAB semi-reduced:         %.2f ± %.2f s\n', mean(t_matlab_semi_reduced), std(t_matlab_semi_reduced));
+    fprintf('    MATLAB reduced:               %.2f ± %.2f s\n', mean(t_matlab_reduced), std(t_matlab_reduced));
+    if time_current_baseline
+        fprintf('    Rust dense speedup:          %.1fx\n', mean(t_current) / mean(t_stglm));
+        fprintf('    Rust reduced speedup:        %.1fx\n', mean(t_current) / mean(t_stglm_reduced));
+        fprintf('    MATLAB dense vs current:     %.1fx\n', mean(t_current) / mean(t_matlab_dense));
+        fprintf('    MATLAB semi-reduced vs current: %.1fx\n', mean(t_current) / mean(t_matlab_semi_reduced));
+        fprintf('    MATLAB reduced vs current:   %.1fx\n', mean(t_current) / mean(t_matlab_reduced));
+    end
 
-fprintf('\n  Permutations (%d perms):\n', n_perms);
-if time_current_baseline
-    fprintf('    Current per-perm:            %.2f ± %.2f s\n', mean(t_current_perms), std(t_current_perms));
-else
-    fprintf('    Current per-perm:            skipped\n');
+    fprintf('\n  Permutations (%d perms):\n', n_perms);
+    if time_current_baseline
+        fprintf('    Current per-perm:            %.2f ± %.2f s\n', mean(t_current_perms), std(t_current_perms));
+    else
+        fprintf('    Current per-perm:            skipped\n');
+    end
+    fprintf('    Rust stglm per-perm:         %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
+        mean(t_stglm_perms), std(t_stglm_perms), t_prepare);
+    fprintf('    MATLAB semi-reduced per-perm: %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
+        mean(t_matlab_semi_reduced_perms), std(t_matlab_semi_reduced_perms), t_prepare_matlab);
+    fprintf('    MATLAB reduced per-perm:     %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
+        mean(t_matlab_reduced_perms), std(t_matlab_reduced_perms), t_prepare_matlab);
+    if time_current_baseline
+        fprintf('    Rust speedup per-perm:       %.1fx\n', mean(t_current_perms) / mean(t_stglm_perms));
+        fprintf('    MATLAB semi-reduced speedup: %.1fx\n', mean(t_current_perms) / mean(t_matlab_semi_reduced_perms));
+        fprintf('    MATLAB reduced speedup:      %.1fx\n', mean(t_current_perms) / mean(t_matlab_reduced_perms));
+        fprintf('    Total current:               %.2f s\n', sum(t_current_perms));
+    end
+    fprintf('    Total Rust stglm:            %.2f s\n', t_prepare + sum(t_stglm_perms));
+    fprintf('    Total MATLAB semi-reduced:   %.2f s\n', t_prepare_matlab + sum(t_matlab_semi_reduced_perms));
+    fprintf('    Total MATLAB reduced:        %.2f s\n', t_prepare_matlab + sum(t_matlab_reduced_perms));
 end
-fprintf('    Rust stglm per-perm:         %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
-    mean(t_stglm_perms), std(t_stglm_perms), t_prepare);
-fprintf('    MATLAB semi-reduced per-perm: %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
-    mean(t_matlab_semi_reduced_perms), std(t_matlab_semi_reduced_perms), t_prepare_matlab);
-fprintf('    MATLAB reduced per-perm:     %.2f ± %.2f s  (+ %.2f s prepare once)\n', ...
-    mean(t_matlab_reduced_perms), std(t_matlab_reduced_perms), t_prepare_matlab);
-if time_current_baseline
-    fprintf('    Rust speedup per-perm:       %.1fx\n', mean(t_current_perms) / mean(t_stglm_perms));
-    fprintf('    MATLAB semi-reduced speedup: %.1fx\n', mean(t_current_perms) / mean(t_matlab_semi_reduced_perms));
-    fprintf('    MATLAB reduced speedup:      %.1fx\n', mean(t_current_perms) / mean(t_matlab_reduced_perms));
-    fprintf('    Total current:               %.2f s\n', sum(t_current_perms));
-end
-fprintf('    Total Rust stglm:            %.2f s\n', t_prepare + sum(t_stglm_perms));
-fprintf('    Total MATLAB semi-reduced:   %.2f s\n', t_prepare_matlab + sum(t_matlab_semi_reduced_perms));
-fprintf('    Total MATLAB reduced:        %.2f s\n', t_prepare_matlab + sum(t_matlab_reduced_perms));
 if threading_summary.enabled
-    fprintf('\n  Threading sweep (%d perms, batched fit_many):\n', threading_summary.permutation_count);
-    fprintf('    Prepare once:                %.2f s\n', threading_summary.prepare_time);
+    fprintf('\n  Threading sweep (%d perms, batched fit_many, output=%s, block_size=%d):\n', ...
+        threading_summary.permutation_count, threading_summary.output, threading_summary.block_size);
+    fprintf('    Prepare:                     %.2f ± %.2f s over %d runs\n', ...
+        threading_summary.prepare_mean, threading_summary.prepare_std, numel(threading_summary.prepare_times));
+    fprintf('    MATLAB BLAS threads:         %d during sweep\n', threading_summary.matlab_thread_count_during);
     for ti = 1:numel(threading_summary.threads)
         thread_count = threading_summary.threads(ti);
         fprintf('    Rust stglm %d thread(s):      %.2f s total, %.3f s per-perm', ...
@@ -580,9 +672,9 @@ if threading_summary.enabled
         if ti == 1
             fprintf('  baseline\n');
         else
-            fprintf('  (%.2fx vs 1-thread, max|diff| %.3g)\n', ...
+            fprintf('  (%.2fx vs 1-thread, max|last perm diff| %.3g)\n', ...
                 threading_summary.total_times(1) / threading_summary.total_times(ti), ...
-                threading_summary.max_abs_diff_vs_single(ti));
+                threading_summary.max_abs_diff_last_perm_vs_single(ti));
         end
     end
     fprintf('    MATLAB reduced threading:    skipped (no permutation multiprocessing implementation)\n');
@@ -790,6 +882,47 @@ for ci = 1:numel(starts)
     start_idx = starts(ci);
     end_idx = min(v, start_idx + voxel_chunk_size - 1);
     chunks{ci} = start_idx:end_idx;
+end
+end
+
+function [cleanup, previous] = maybe_limit_matlab_threads(target)
+cleanup = [];
+previous = current_matlab_thread_count();
+if ~isfinite(previous)
+    warning('compare_matlab_vs_rust_apply:matlabThreadsUnavailable', ...
+        'maxNumCompThreads is unavailable; leaving MATLAB BLAS/LAPACK threads unchanged.');
+    return;
+end
+maxNumCompThreads(target);
+cleanup = onCleanup(@() maxNumCompThreads(previous)); %#ok<NASGU>
+end
+
+function value = current_matlab_thread_count()
+if exist('maxNumCompThreads', 'builtin') == 5
+    value = maxNumCompThreads;
+else
+    value = nan;
+end
+end
+
+function path = diagnostics_path_for_npy(npy_path)
+[folder, stem, ext] = fileparts(npy_path);
+if strcmp(ext, '.npy')
+    path = fullfile(folder, [stem '.status.npy']);
+else
+    path = [npy_path '.status.npy'];
+end
+end
+
+function deleteTemporaryOutputs(paths)
+if ischar(paths) || isstring(paths)
+    paths = cellstr(paths);
+end
+for idx = 1:numel(paths)
+    path = paths{idx};
+    if exist(path, 'file')
+        delete(path);
+    end
 end
 end
 

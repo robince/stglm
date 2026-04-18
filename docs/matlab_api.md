@@ -122,6 +122,8 @@ Batch options:
 |-------|------|---------|-------------|
 | `num_threads` | int | auto | Thread count |
 | `block_size` | int | auto | Permutations per parallel block |
+| `output` | char | `'memory'` | `'memory'` returns `(N, B, V, M)` betas to Matlab, `'npy'` writes betas/diagnostics to disk |
+| `path` | char | required for `'npy'` | Output `.npy` path when `opts.output = 'npy'` |
 
 | Output | Shape | Description |
 |--------|-------|-------------|
@@ -129,6 +131,13 @@ Batch options:
 | `diag_null` | `1 x M` struct array | Per-permutation diagnostics |
 
 Each `diag_null(i)` has fields: `invalid_trial_count`, `rank`, `rcond_estimate`, `class_count`, `status`
+
+Runtime notes:
+
+- `num_threads` controls the outer Rust permutation worker pool, not Matlab's BLAS threads.
+- `block_size` changes the scheduler granularity for permutation batches and can materially affect throughput.
+- `output='memory'` is convenient but can allocate a very large `(N, B, V, M)` Matlab array.
+- `output='npy'` is the better choice for large permutation sweeps and thread microbenchmarks.
 
 ### Cleanup
 
@@ -189,6 +198,46 @@ diag = stglm_load_permutation_diagnostics('permutation_betas.status.npy');
 ```
 
 Only C-order (`fortran_order=False`) float64 `.npy` files are supported.
+
+## Runtime Knobs
+
+### `STGLM_REDUCED_CTY_MODE`
+
+Reduced-apply paths can build `C'Y` in two ways:
+
+- `dense`
+- `segmented`
+
+The default is `segmented`. Use this environment variable when you want an explicit dense-vs-segmented comparison:
+
+```matlab
+setenv('STGLM_REDUCED_CTY_MODE', 'dense');
+addpath('matlab');
+build_mex;
+```
+
+### Matlab BLAS Thread Pinning
+
+`build_mex` links against MATLAB's BLAS/LAPACK, so permutation thread sweeps can be confounded by MATLAB BLAS threading unless you pin it.
+
+For controlled permutation benchmarks:
+
+```matlab
+old_threads = maxNumCompThreads;
+cleanup = onCleanup(@() maxNumCompThreads(old_threads));
+maxNumCompThreads(1);
+```
+
+## Benchmark Modes
+
+[`matlab/compare_matlab_vs_rust_apply.m`](/Users/robince/code/stglm/matlab/compare_matlab_vs_rust_apply.m) supports two top-level modes via `benchmark_mode`:
+
+- `scientific_end_to_end`
+  - runs the observed-fit and permutation comparisons across MATLAB and Rust/MEX paths
+  - use this for workflow-facing performance and beta-agreement checks
+- `kernel_microbenchmark`
+  - skips the scientific comparison phases and runs the controlled Rust permutation thread sweep
+  - use this for tuning `num_threads`, `block_size`, `output`, and BLAS thread pinning
 
 ## Important Notes
 
