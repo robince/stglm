@@ -132,7 +132,10 @@ void stglm_perm_free(stglm_perm_handle* handle);
  * column index = trial * B + basis
  *
  * Prepared permutation API:
- *   stglm_perm_prepare captures fixed X/C/Y state. dims.k is ignored.
+ *   stglm_perm_prepare captures fixed X/C/Y state by borrowing the caller's
+ *   buffers. dims.k is ignored.
+ *   The caller must keep X/C/Y allocated, readable, and unchanged until
+ *   stglm_perm_free(handle) is called.
  *   stglm_perm_fit expects N labels from the prepared problem.
  *   stglm_perm_fit_many expects labelings in row-major (permutation, trial)
  *   order and writes one StglmPermDiag per permutation when out_diags != NULL.

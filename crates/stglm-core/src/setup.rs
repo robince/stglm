@@ -34,7 +34,7 @@ pub(crate) struct SetupWorkspaceRef<'a> {
 
 pub(crate) trait WorkspaceAccess {
     fn class(&self, trial: usize) -> usize;
-    fn active_class_block(&self, class: usize) -> usize;
+    fn active_class_block(&self, class: usize) -> Option<usize>;
     fn ata_inv(&self) -> &ColMajorMatrix;
     fn xc(&self) -> &ColMajorMatrix;
     fn u_flat(&self) -> &ColMajorMatrix;
@@ -49,8 +49,8 @@ impl WorkspaceAccess for SetupWorkspace {
         self.labels[trial]
     }
 
-    fn active_class_block(&self, class: usize) -> usize {
-        self.active_class_blocks[class].expect("trials only reference active classes")
+    fn active_class_block(&self, class: usize) -> Option<usize> {
+        self.active_class_blocks[class]
     }
 
     fn ata_inv(&self) -> &ColMajorMatrix {
@@ -89,8 +89,8 @@ impl WorkspaceAccess for SetupWorkspaceRef<'_> {
         self.labels[trial]
     }
 
-    fn active_class_block(&self, class: usize) -> usize {
-        self.active_class_positions[class]
+    fn active_class_block(&self, class: usize) -> Option<usize> {
+        self.active_class_positions.get(class).copied()
     }
 
     fn ata_inv(&self) -> &ColMajorMatrix {

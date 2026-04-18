@@ -144,8 +144,9 @@ pub unsafe extern "C" fn stglm_fit_class_lss(
 ///
 /// `x`, `c`, and `y` must each point to readable buffers with lengths implied
 /// by `dims` (ignoring `dims.k`). `out_handle` must be non-null and point to
-/// writable storage for one handle pointer. All input buffers must remain valid
-/// for the duration of the call and use the canonical layouts documented in
+/// writable storage for one handle pointer. All input buffers must remain
+/// allocated, readable, and unchanged until the returned handle is freed via
+/// [`stglm_perm_free`], and must use the canonical layouts documented in
 /// `include/stglm.h`.
 #[no_mangle]
 pub unsafe extern "C" fn stglm_perm_prepare(

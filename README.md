@@ -32,9 +32,10 @@ Important runtime controls:
 
 - `STGLM_REDUCED_CTY_MODE`
   - selects how reduced-apply builds `C'Y`
-  - supported values: `dense`, `segmented`
-  - default is `segmented`
-  - useful when comparing the sparse/segmented `C` path against the dense baseline
+  - supported values: `auto`, `dense`, `segmented`
+  - default is `auto`
+  - `auto` selects the dense baseline for dense/contiguous `C` layouts and the segmented path for sparse/segmented `C` layouts
+  - useful when comparing the sparse/segmented `C` path against the dense baseline, or when forcing one strategy for benchmarking/debugging
 - `num_threads`
   - permutation batch option on prepared handles
   - controls the outer Rust thread pool for `fit_many(...)` and `fit_many(..., 'output', 'npy')`
@@ -146,7 +147,7 @@ data = load('my_dataset.mat');  % expects X, C, labels, Y, optional opts/referen
 result = stglm_smoke_real_data(data);
 ```
 
-Matlab benchmark modes in [`matlab/compare_matlab_vs_rust_apply.m`](/Users/robince/code/stglm/matlab/compare_matlab_vs_rust_apply.m):
+Matlab benchmark modes in [`matlab/compare_matlab_vs_rust_apply.m`](matlab/compare_matlab_vs_rust_apply.m):
 
 - `scientific_end_to_end`
   - full observed-fit and permutation comparison across Matlab and Rust paths

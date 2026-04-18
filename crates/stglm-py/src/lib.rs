@@ -1,6 +1,6 @@
 use numpy::{
-    IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn,
-    PyUntypedArrayMethods,
+    IntoPyArray, PyArray1, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArrayDyn,
+    PyUntypedArray, PyUntypedArrayMethods,
 };
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
@@ -40,6 +40,10 @@ struct NativeFitOutput {
 #[pyclass(module = "stglm._native")]
 struct PreparedPermutationFit {
     inner: NativePreparedPermutationProblem<'static>,
+    // Keep the backing NumPy arrays alive for as long as `inner` borrows them.
+    _x_owner: Py<PyUntypedArray>,
+    _c_owner: Py<PyUntypedArray>,
+    _y_owner: Py<PyUntypedArray>,
 }
 
 #[pyfunction]
@@ -113,6 +117,9 @@ fn prepare_permutation_fit_normalized(
     let x_data = extract_fortran_matrix("X", &x)?;
     let y_data = extract_fortran_matrix("Y", &y)?;
     let c_data = extract_c_tensor("C", &c)?;
+    let x_owner = x.as_untyped().clone().unbind();
+    let c_owner = c.as_untyped().clone().unbind();
+    let y_owner = y.as_untyped().clone().unbind();
 
     let inner = prepare_problem_from_slices(
         x_data.as_ptr(),
@@ -129,7 +136,12 @@ fn prepare_permutation_fit_normalized(
     )
     .map_err(map_solver_error)?;
 
-    Ok(PreparedPermutationFit { inner })
+    Ok(PreparedPermutationFit {
+        inner,
+        _x_owner: x_owner,
+        _c_owner: c_owner,
+        _y_owner: y_owner,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

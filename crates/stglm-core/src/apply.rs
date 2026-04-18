@@ -309,7 +309,9 @@ fn fill_ata_rhs<W: WorkspaceAccess>(
 
     for trial in 0..dims.n {
         let class = workspace.class(trial);
-        let active_block = workspace.active_class_block(class);
+        let active_block = workspace
+            .active_class_block(class)
+            .expect("workspace labels must map to active classes");
         for basis in 0..dims.b {
             let src_row = trial * dims.b + basis;
             let dst_row = dims.p + active_block * dims.b + basis;
@@ -329,7 +331,9 @@ fn fill_class_projection_from_coeffs<W: WorkspaceAccess>(
 ) -> Result<(), StglmError> {
     u_proj.reset(dims.k * dims.b, coeff_y.cols())?;
     for class in 0..dims.k {
-        let active_block = workspace.active_class_block(class);
+        let Some(active_block) = workspace.active_class_block(class) else {
+            continue;
+        };
         for basis in 0..dims.b {
             let src_row = dims.p + active_block * dims.b + basis;
             let dst_row = class * dims.b + basis;

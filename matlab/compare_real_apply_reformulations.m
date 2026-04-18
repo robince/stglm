@@ -533,13 +533,18 @@ end
 end
 
 function data_path = default_data_path()
-candidate = '/Users/robince/Documents/git/PPC_directional_tuning/robince/processes_session.mat';
-if isfile(candidate)
-    data_path = candidate;
-    return;
+candidate = getenv('STGLM_REAL_DATA_PATH');
+if ~isempty(candidate)
+    if isfile(candidate)
+        data_path = candidate;
+        return;
+    end
+    error('compare_real_apply_reformulations:missingDefaultData', ...
+        'STGLM_REAL_DATA_PATH=%s does not exist. Provide data_source explicitly or point STGLM_REAL_DATA_PATH at a valid .mat file.', ...
+        candidate);
 end
 error('compare_real_apply_reformulations:missingDefaultData', ...
-    'Provide data_path explicitly; default file not found.');
+    'Provide data_source explicitly or set STGLM_REAL_DATA_PATH to a valid .mat file.');
 end
 
 function [data, data_label] = load_input_data(data_source)

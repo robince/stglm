@@ -203,12 +203,13 @@ Only C-order (`fortran_order=False`) float64 `.npy` files are supported.
 
 ### `STGLM_REDUCED_CTY_MODE`
 
-Reduced-apply paths can build `C'Y` in two ways:
+Reduced-apply paths can build `C'Y` in three modes:
 
+- `auto`
 - `dense`
 - `segmented`
 
-The default is `segmented`. Use this environment variable when you want an explicit dense-vs-segmented comparison:
+The default is `auto`. Use this environment variable when you want an explicit dense-vs-segmented comparison:
 
 ```matlab
 setenv('STGLM_REDUCED_CTY_MODE', 'dense');
@@ -230,7 +231,7 @@ maxNumCompThreads(1);
 
 ## Benchmark Modes
 
-[`matlab/compare_matlab_vs_rust_apply.m`](/Users/robince/code/stglm/matlab/compare_matlab_vs_rust_apply.m) supports two top-level modes via `benchmark_mode`:
+[`matlab/compare_matlab_vs_rust_apply.m`](matlab/compare_matlab_vs_rust_apply.m) supports two top-level modes via `benchmark_mode`:
 
 - `scientific_end_to_end`
   - runs the observed-fit and permutation comparisons across MATLAB and Rust/MEX paths
