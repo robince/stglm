@@ -177,7 +177,7 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     }
 
     let residual_timer = TimingGuard::start();
-    stglm_debug!("  step 3/5: residualize C...");
+    stglm_debug!("  step 3/5: solve/project C...");
     stglm_debug!(
         "    qr.solve_many(C_flat {}x{})...",
         problem.c_flat().rows(),
@@ -185,31 +185,38 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     );
     let xc = qr.solve_many(&problem.c_flat())?;
     stglm_debug!("    solve_many DONE  xc={}x{}", xc.rows(), xc.cols());
-    stglm_debug!(
-        "    A.gemm(xc): A={}x{} * xc={}x{}...",
-        a.rows(),
-        a.cols(),
-        xc.rows(),
-        xc.cols()
-    );
     let mut v_flat = ColMajorMatrix::zeros(0, 0)?;
-    v_flat.reset(problem.c_flat().rows(), problem.c_flat().cols())?;
-    a.gemm_into(&xc, &mut v_flat)?;
-    stglm_debug!("    gemm DONE  fitted={}x{}", v_flat.rows(), v_flat.cols());
-    stglm_debug!("    subtract in place...");
-    v_flat.subtract_from_in_place(&problem.c_flat())?;
-    stglm_debug!(
-        "  step 3/5: residualize DONE  V_flat={}x{}",
-        v_flat.rows(),
-        v_flat.cols()
-    );
+    let ata = if dims.b == 1 && opts.use_reduced_apply {
+        stglm_debug!("    scalar reduced path: computing A^T A and skipping V_flat");
+        Some(a.transpose_gemm(&a)?)
+    } else {
+        stglm_debug!(
+            "    A.gemm(xc): A={}x{} * xc={}x{}...",
+            a.rows(),
+            a.cols(),
+            xc.rows(),
+            xc.cols()
+        );
+        v_flat.reset(problem.c_flat().rows(), problem.c_flat().cols())?;
+        a.gemm_into(&xc, &mut v_flat)?;
+        stglm_debug!("    gemm DONE  fitted={}x{}", v_flat.rows(), v_flat.cols());
+        stglm_debug!("    subtract in place...");
+        v_flat.subtract_from_in_place(&problem.c_flat())?;
+        stglm_debug!(
+            "  step 3/5: residualize DONE  V_flat={}x{}",
+            v_flat.rows(),
+            v_flat.cols()
+        );
+        None
+    };
     if timing_enabled() {
         residual_timer.log(
             "setup.residualize_c",
             format!(
-                "C_flat={}x{}",
+                "C_flat={}x{} skip_v={}",
                 problem.c_flat().rows(),
-                problem.c_flat().cols()
+                problem.c_flat().cols(),
+                dims.b == 1 && opts.use_reduced_apply
             ),
         );
     }
@@ -242,16 +249,34 @@ pub(crate) fn build_workspace_for_problem<P: WorkspaceProblem>(
     stglm_debug!("  step 5/5: build_trial_corrections N={}...", dims.n);
     let mut r_blocks = Vec::new();
     let mut valid = Vec::new();
-    build_trial_corrections_into(
-        problem.c(),
-        labels,
-        dims,
-        opts,
-        &u_flat,
-        &v_flat,
-        &mut r_blocks,
-        &mut valid,
-    )?;
+    r_blocks.resize(dims.n * dims.b * dims.b, 0.0);
+    r_blocks.fill(0.0);
+    valid.resize(dims.n, false);
+    valid.fill(false);
+    if dims.b == 1 && opts.use_reduced_apply {
+        build_trial_corrections_scalar_from_projection(
+            problem.c(),
+            labels,
+            dims,
+            opts,
+            &u_flat,
+            &xc,
+            ata.as_ref().expect("scalar reduced path computes A^T A"),
+            &mut r_blocks,
+            &mut valid,
+        )?;
+    } else {
+        build_trial_corrections_into(
+            problem.c(),
+            labels,
+            dims,
+            opts,
+            &u_flat,
+            &v_flat,
+            &mut r_blocks,
+            &mut valid,
+        )?;
+    }
     stglm_debug!(
         "  step 5/5: corrections DONE  valid={}/{}",
         valid.iter().filter(|&&ok| ok).count(),
@@ -354,7 +379,7 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
     }
 
     let residual_timer = TimingGuard::start();
-    stglm_debug!("  step 3/5: residualize C...");
+    stglm_debug!("  step 3/5: solve/project C...");
     stglm_debug!(
         "    qr.solve_many(C_flat {}x{})...",
         problem.c_flat().rows(),
@@ -366,36 +391,44 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
         scratch.xc.rows(),
         scratch.xc.cols()
     );
-    stglm_debug!(
-        "    A.gemm(xc): A={}x{} * xc={}x{}...",
-        scratch.a.rows(),
-        scratch.a.cols(),
-        scratch.xc.rows(),
-        scratch.xc.cols()
-    );
-    scratch
-        .v_flat
-        .reset(problem.c_flat().rows(), problem.c_flat().cols())?;
-    scratch.a.gemm_into(&scratch.xc, &mut scratch.v_flat)?;
-    stglm_debug!(
-        "    gemm DONE  fitted={}x{}",
-        scratch.v_flat.rows(),
-        scratch.v_flat.cols()
-    );
-    stglm_debug!("    subtract in place...");
-    scratch.v_flat.subtract_from_in_place(&problem.c_flat())?;
-    stglm_debug!(
-        "  step 3/5: residualize DONE  V_flat={}x{}",
-        scratch.v_flat.rows(),
-        scratch.v_flat.cols()
-    );
+    let ata = if dims.b == 1 && opts.use_reduced_apply {
+        stglm_debug!("    scalar reduced path: computing A^T A and skipping V_flat");
+        scratch.v_flat.reset(0, 0)?;
+        Some(scratch.a.transpose_gemm(&scratch.a)?)
+    } else {
+        stglm_debug!(
+            "    A.gemm(xc): A={}x{} * xc={}x{}...",
+            scratch.a.rows(),
+            scratch.a.cols(),
+            scratch.xc.rows(),
+            scratch.xc.cols()
+        );
+        scratch
+            .v_flat
+            .reset(problem.c_flat().rows(), problem.c_flat().cols())?;
+        scratch.a.gemm_into(&scratch.xc, &mut scratch.v_flat)?;
+        stglm_debug!(
+            "    gemm DONE  fitted={}x{}",
+            scratch.v_flat.rows(),
+            scratch.v_flat.cols()
+        );
+        stglm_debug!("    subtract in place...");
+        scratch.v_flat.subtract_from_in_place(&problem.c_flat())?;
+        stglm_debug!(
+            "  step 3/5: residualize DONE  V_flat={}x{}",
+            scratch.v_flat.rows(),
+            scratch.v_flat.cols()
+        );
+        None
+    };
     if timing_enabled() {
         residual_timer.log(
             "setup.residualize_c",
             format!(
-                "C_flat={}x{}",
+                "C_flat={}x{} skip_v={}",
                 problem.c_flat().rows(),
-                problem.c_flat().cols()
+                problem.c_flat().cols(),
+                dims.b == 1 && opts.use_reduced_apply
             ),
         );
     }
@@ -425,16 +458,34 @@ pub(crate) fn build_workspace_for_problem_in_scratch<'a, P: WorkspaceProblem>(
 
     let correction_timer = TimingGuard::start();
     stglm_debug!("  step 5/5: build_trial_corrections N={}...", dims.n);
-    build_trial_corrections_into(
-        problem.c(),
-        labels,
-        dims,
-        opts,
-        &scratch.u_flat,
-        &scratch.v_flat,
-        &mut scratch.r_blocks,
-        &mut scratch.valid,
-    )?;
+    scratch.r_blocks.resize(dims.n * dims.b * dims.b, 0.0);
+    scratch.r_blocks.fill(0.0);
+    scratch.valid.resize(dims.n, false);
+    scratch.valid.fill(false);
+    if dims.b == 1 && opts.use_reduced_apply {
+        build_trial_corrections_scalar_from_projection(
+            problem.c(),
+            labels,
+            dims,
+            opts,
+            &scratch.u_flat,
+            &scratch.xc,
+            ata.as_ref().expect("scalar reduced path computes A^T A"),
+            &mut scratch.r_blocks,
+            &mut scratch.valid,
+        )?;
+    } else {
+        build_trial_corrections_into(
+            problem.c(),
+            labels,
+            dims,
+            opts,
+            &scratch.u_flat,
+            &scratch.v_flat,
+            &mut scratch.r_blocks,
+            &mut scratch.valid,
+        )?;
+    }
     stglm_debug!(
         "  step 5/5: corrections DONE  valid={}/{}",
         scratch.valid.iter().filter(|&&ok| ok).count(),
@@ -659,6 +710,54 @@ fn build_trial_corrections_scalar(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_trial_corrections_scalar_from_projection(
+    c: ColMajorTensor3Ref<'_>,
+    labels: &[i32],
+    dims: ProblemDims,
+    opts: FitOptions,
+    u_flat: &ColMajorMatrix,
+    xc: &ColMajorMatrix,
+    ata: &ColMajorMatrix,
+    r_blocks: &mut [f64],
+    valid: &mut [bool],
+) -> Result<(), StglmError> {
+    debug_assert_eq!(dims.b, 1);
+    debug_assert_eq!(xc.cols(), dims.n);
+    debug_assert_eq!(ata.rows(), xc.rows());
+    debug_assert_eq!(ata.cols(), xc.rows());
+
+    for (trial, valid_trial) in valid.iter_mut().enumerate() {
+        if trial % 50 == 0 {
+            stglm_debug!(
+                "    trial_corrections(B=1,reduced): trial {}/{}",
+                trial,
+                dims.n
+            );
+        }
+
+        let class = labels[trial] as usize;
+        let u_class = u_flat.block_view(class, 1);
+        let c_trial = c.trial_view(trial);
+        let coeff_trial = xc.column_block_view(trial, 1);
+        let c_norm_sq = dot_column_self(&c_trial);
+        let fitted_norm_sq = quadratic_form(ata, &coeff_trial);
+        let gram = (c_norm_sq - fitted_norm_sq).max(0.0);
+        if !scalar_inverse_is_valid(gram, opts.rank_tol) {
+            continue;
+        }
+
+        let uc = dot_row_col(&u_class, &c_trial);
+        r_blocks[trial] = (1.0 - uc) / gram;
+        *valid_trial = true;
+    }
+    stglm_debug!(
+        "    trial_corrections(B=1,reduced): all {} trials done",
+        dims.n
+    );
+    Ok(())
+}
+
 fn labels_to_usize(labels: &[i32], out: &mut Vec<usize>) {
     out.clear();
     out.reserve(labels.len().saturating_sub(out.capacity()));
@@ -687,6 +786,28 @@ fn dot_column_self(column_matrix: &crate::matrix::ColMajorMatrixRef<'_>) -> f64 
     for idx in 0..column_matrix.rows() {
         let value = column_matrix.value(idx, 0);
         acc += value * value;
+    }
+    acc
+}
+
+fn quadratic_form(
+    matrix: &ColMajorMatrix,
+    column_vector: &crate::matrix::ColMajorMatrixRef<'_>,
+) -> f64 {
+    debug_assert_eq!(matrix.rows(), matrix.cols());
+    debug_assert_eq!(column_vector.cols(), 1);
+    debug_assert_eq!(matrix.cols(), column_vector.rows());
+
+    let mut acc = 0.0;
+    for row in 0..matrix.rows() {
+        let x_row = column_vector.value(row, 0);
+        if x_row == 0.0 {
+            continue;
+        }
+        for col in 0..matrix.cols() {
+            acc +=
+                x_row * matrix.as_slice()[col * matrix.rows() + row] * column_vector.value(col, 0);
+        }
     }
     acc
 }

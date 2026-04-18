@@ -471,11 +471,13 @@ impl<'a> PreparedPermutationProblem<'a> {
         scratch: &mut FitScratch,
         out_betas: &mut [f64],
     ) -> Result<crate::types::FitDiagnostics, StglmError> {
+        let mut setup_opts = self.opts;
+        setup_opts.use_reduced_apply = true;
         let workspace = build_workspace_for_problem_in_scratch(
             &self.problem,
             labels,
             dims,
-            self.opts,
+            setup_opts,
             &mut scratch.setup,
         )?;
         apply_workspace_reduced_into_with_scratch(
