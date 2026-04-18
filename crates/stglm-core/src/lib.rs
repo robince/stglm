@@ -7,15 +7,17 @@ pub mod matrix;
 mod npy;
 pub mod permutation;
 pub(crate) mod scalar;
+pub(crate) mod scratch;
+pub(crate) mod segmented_c;
 pub(crate) mod setup;
 pub(crate) mod timing;
 pub mod types;
 pub(crate) mod workspace;
 
 pub use error::StglmError;
-pub use fit::fit_class_lss;
 pub use fit::FitInputRef;
-pub use matrix::{ColMajorMatrix, ColMajorTensor3};
+pub use fit::{fit_class_lss, fit_class_lss_into};
+pub use matrix::{ColMajorMatrix, ColMajorMatrixRef, ColMajorTensor3, ColMajorTensor3Ref};
 pub use permutation::PreparedPermutationProblem;
 pub use types::{
     FitDiagnostics, FitOptions, FitOutput, PermutationBatchOptions, PermutationBatchOutput,

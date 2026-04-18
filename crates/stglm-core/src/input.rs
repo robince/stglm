@@ -1,5 +1,5 @@
 use crate::error::StglmError;
-use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::matrix::{ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::types::{FitOptions, ProblemDims};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,23 +13,26 @@ pub(crate) struct FixedProblemDims {
 
 #[derive(Debug)]
 pub struct FitInputRef<'a> {
-    x: &'a ColMajorMatrix,
-    c: &'a ColMajorTensor3,
+    x: ColMajorMatrixRef<'a>,
+    c: ColMajorTensor3Ref<'a>,
     labels: &'a [i32],
-    y: &'a ColMajorMatrix,
+    y: ColMajorMatrixRef<'a>,
     dims: ProblemDims,
     opts: FitOptions,
 }
 
 impl<'a> FitInputRef<'a> {
     pub fn new(
-        x: &'a ColMajorMatrix,
-        c: &'a ColMajorTensor3,
+        x: impl Into<ColMajorMatrixRef<'a>>,
+        c: impl Into<ColMajorTensor3Ref<'a>>,
         labels: &'a [i32],
-        y: &'a ColMajorMatrix,
+        y: impl Into<ColMajorMatrixRef<'a>>,
         dims: ProblemDims,
         opts: FitOptions,
     ) -> Result<Self, StglmError> {
+        let x = x.into();
+        let c = c.into();
+        let y = y.into();
         let fixed_dims = validate_fixed_problem_inputs(x, c, y, opts)?;
         if dims.t != fixed_dims.t
             || dims.p != fixed_dims.p
@@ -68,11 +71,11 @@ impl<'a> FitInputRef<'a> {
         })
     }
 
-    pub fn x(&self) -> &'a ColMajorMatrix {
+    pub fn x(&self) -> ColMajorMatrixRef<'a> {
         self.x
     }
 
-    pub fn c(&self) -> &'a ColMajorTensor3 {
+    pub fn c(&self) -> ColMajorTensor3Ref<'a> {
         self.c
     }
 
@@ -80,7 +83,7 @@ impl<'a> FitInputRef<'a> {
         self.labels
     }
 
-    pub fn y(&self) -> &'a ColMajorMatrix {
+    pub fn y(&self) -> ColMajorMatrixRef<'a> {
         self.y
     }
 
@@ -94,9 +97,9 @@ impl<'a> FitInputRef<'a> {
 }
 
 pub(crate) fn validate_fixed_problem_inputs(
-    x: &ColMajorMatrix,
-    c: &ColMajorTensor3,
-    y: &ColMajorMatrix,
+    x: ColMajorMatrixRef<'_>,
+    c: ColMajorTensor3Ref<'_>,
+    y: ColMajorMatrixRef<'_>,
     opts: FitOptions,
 ) -> Result<FixedProblemDims, StglmError> {
     let dims = FixedProblemDims {

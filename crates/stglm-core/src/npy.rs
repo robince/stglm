@@ -128,7 +128,7 @@ fn build_header(descr: &str, shape: &[usize], fortran_order: bool) -> Result<Vec
         header.push(0);
         header.extend_from_slice(&(v1_header_len as u16).to_le_bytes());
         header.extend_from_slice(dict.as_bytes());
-        header.extend(std::iter::repeat(b' ').take(v1_padding));
+        header.extend(std::iter::repeat_n(b' ', v1_padding));
         header.push(b'\n');
         return Ok(header);
     }
@@ -148,7 +148,7 @@ fn build_header(descr: &str, shape: &[usize], fortran_order: bool) -> Result<Vec
     header.push(0);
     header.extend_from_slice(&header_len_u32.to_le_bytes());
     header.extend_from_slice(dict.as_bytes());
-    header.extend(std::iter::repeat(b' ').take(v2_padding));
+    header.extend(std::iter::repeat_n(b' ', v2_padding));
     header.push(b'\n');
     Ok(header)
 }

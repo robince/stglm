@@ -236,6 +236,7 @@ fn synthetic_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixtur
         opts: FitOptions {
             rank_tol: 1e-10,
             voxel_chunk_size: 128,
+            use_reduced_apply: false,
         },
     }
 }
@@ -302,6 +303,7 @@ fn long_t_fixture(t: usize, n: usize, b: usize, k: usize, v: usize) -> Fixture {
         opts: FitOptions {
             rank_tol: 1e-10,
             voxel_chunk_size: 256,
+            use_reduced_apply: false,
         },
     }
 }

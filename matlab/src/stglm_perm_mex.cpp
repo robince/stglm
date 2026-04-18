@@ -94,6 +94,7 @@ StglmOptions parse_options(const mxArray* opts_in) {
     opts.voxel_chunk_size = parse_voxel_chunk_size(
         get_optional_scalar_field(opts_in, "voxel_chunk_size", static_cast<double>(kDefaultVoxelChunkSize))
     );
+    opts.use_reduced_apply = static_cast<uint8_t>(get_optional_scalar_field(opts_in, "use_reduced_apply", 0.0) != 0.0);
     return opts;
 }
 

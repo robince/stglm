@@ -1,6 +1,6 @@
 use crate::error::StglmError;
 use crate::linalg::Decomposition;
-use crate::matrix::ColMajorMatrix;
+use crate::matrix::{ColMajorMatrix, ColMajorMatrixRead};
 use crate::timing::stglm_debug;
 
 // ---------------------------------------------------------------------------
@@ -64,7 +64,7 @@ pub struct PivotedQr {
 }
 
 impl PivotedQr {
-    pub fn factorize(a: &ColMajorMatrix, rank_tol: f64) -> Result<Self, StglmError> {
+    pub fn factorize<A: ColMajorMatrixRead>(a: &A, rank_tol: f64) -> Result<Self, StglmError> {
         if a.has_non_finite() {
             return Err(StglmError::NonFinite { name: "A" });
         }
@@ -79,7 +79,14 @@ impl PivotedQr {
         let cols = as_lapack_int(a.cols(), "A cols")?;
         let lda = rows;
 
-        let mut qr_factors = ColMajorMatrix::from_vec(a.rows(), a.cols(), a.as_slice().to_vec())?;
+        let mut original = ColMajorMatrix::zeros(a.rows(), a.cols())?;
+        for col in 0..a.cols() {
+            let dst_offset = col * a.rows();
+            for row in 0..a.rows() {
+                original.as_mut_slice()[dst_offset + row] = a.value(row, col);
+            }
+        }
+        let mut qr_factors = original.clone();
         let mut jpvt = vec![0_i32; a.cols()];
         let mut tau = vec![0.0; a.rows().min(a.cols())];
         stglm_debug!(
@@ -120,7 +127,7 @@ impl PivotedQr {
         };
 
         Ok(Self {
-            original: a.clone(),
+            original,
             qr_factors,
             jpvt,
             tau,
@@ -269,7 +276,7 @@ impl PivotedQr {
 }
 
 impl Decomposition for PivotedQr {
-    fn solve_many(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+    fn solve_many<R: ColMajorMatrixRead>(&self, rhs: &R) -> Result<ColMajorMatrix, StglmError> {
         stglm_debug!(
             "    solve_many ENTRY  rhs={}x{} rank={}",
             rhs.rows(),
@@ -290,7 +297,13 @@ impl Decomposition for PivotedQr {
         }
 
         stglm_debug!("      cloning rhs and applying Q^T (dormqr)...");
-        let mut qt_rhs = rhs.clone();
+        let mut qt_rhs = ColMajorMatrix::zeros(rhs.rows(), rhs.cols())?;
+        for col in 0..rhs.cols() {
+            let dst_offset = col * rhs.rows();
+            for row in 0..rhs.rows() {
+                qt_rhs.as_mut_slice()[dst_offset + row] = rhs.value(row, col);
+            }
+        }
         self.apply_qt(&mut qt_rhs)?;
         stglm_debug!("      Q^T applied OK");
 
@@ -322,10 +335,11 @@ impl Decomposition for PivotedQr {
         Ok(pivoted)
     }
 
-    fn project_many(&self, rhs: &ColMajorMatrix) -> Result<ColMajorMatrix, StglmError> {
+    fn project_many<R: ColMajorMatrixRead>(&self, rhs: &R) -> Result<ColMajorMatrix, StglmError> {
         let coeffs = self.solve_many(rhs)?;
-        let fitted = self.original.gemm(&coeffs)?;
-        rhs.subtract(&fitted)
+        let mut fitted = self.original.gemm(&coeffs)?;
+        fitted.subtract_from_in_place(rhs)?;
+        Ok(fitted)
     }
 
     fn rank(&self) -> usize {
@@ -350,17 +364,7 @@ fn call_dgeqp3(
     jpvt: &mut [i32],
     tau: &mut [f64],
 ) -> i32 {
-    unsafe {
-        lapacke::dgeqp3(
-            lapacke::Layout::ColumnMajor,
-            rows,
-            cols,
-            a,
-            lda,
-            jpvt,
-            tau,
-        )
-    }
+    unsafe { lapacke::dgeqp3(lapacke::Layout::ColumnMajor, rows, cols, a, lda, jpvt, tau) }
 }
 
 #[cfg(stglm_matlab_blas)]
@@ -385,9 +389,15 @@ fn call_dgeqp3(
     let lwork_query: MwSignedIndex = -1;
     unsafe {
         dgeqp3_(
-            &m, &n, a.as_mut_ptr(), &ld,
-            jpvt64.as_mut_ptr(), tau.as_mut_ptr(),
-            &mut work_size as *mut f64, &lwork_query, &mut info,
+            &m,
+            &n,
+            a.as_mut_ptr(),
+            &ld,
+            jpvt64.as_mut_ptr(),
+            tau.as_mut_ptr(),
+            &mut work_size as *mut f64,
+            &lwork_query,
+            &mut info,
         );
     }
     if info != 0 {
@@ -397,9 +407,15 @@ fn call_dgeqp3(
     let mut work = vec![0.0_f64; lwork as usize];
     unsafe {
         dgeqp3_(
-            &m, &n, a.as_mut_ptr(), &ld,
-            jpvt64.as_mut_ptr(), tau.as_mut_ptr(),
-            work.as_mut_ptr(), &lwork, &mut info,
+            &m,
+            &n,
+            a.as_mut_ptr(),
+            &ld,
+            jpvt64.as_mut_ptr(),
+            tau.as_mut_ptr(),
+            work.as_mut_ptr(),
+            &lwork,
+            &mut info,
         );
     }
 
@@ -411,6 +427,7 @@ fn call_dgeqp3(
 }
 
 #[cfg(not(stglm_matlab_blas))]
+#[allow(clippy::too_many_arguments)]
 fn call_dormqr(
     side: u8,
     trans: u8,
@@ -423,7 +440,21 @@ fn call_dormqr(
     c: &mut [f64],
     ldc: i32,
 ) -> i32 {
-    unsafe { lapacke::dormqr(lapacke::Layout::ColumnMajor, side, trans, m, n, k, a, lda, tau, c, ldc) }
+    unsafe {
+        lapacke::dormqr(
+            lapacke::Layout::ColumnMajor,
+            side,
+            trans,
+            m,
+            n,
+            k,
+            a,
+            lda,
+            tau,
+            c,
+            ldc,
+        )
+    }
 }
 
 #[cfg(stglm_matlab_blas)]
@@ -451,11 +482,19 @@ fn call_dormqr(
     let lwork_query: MwSignedIndex = -1;
     unsafe {
         dormqr_(
-            &side, &trans,
-            &m64, &n64, &k64,
-            a.as_ptr(), &lda64, tau.as_ptr(),
-            c.as_mut_ptr(), &ldc64,
-            &mut work_size as *mut f64, &lwork_query, &mut info,
+            &side,
+            &trans,
+            &m64,
+            &n64,
+            &k64,
+            a.as_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            c.as_mut_ptr(),
+            &ldc64,
+            &mut work_size as *mut f64,
+            &lwork_query,
+            &mut info,
         );
     }
     if info != 0 {
@@ -465,37 +504,31 @@ fn call_dormqr(
     let mut work = vec![0.0_f64; lwork as usize];
     unsafe {
         dormqr_(
-            &side, &trans,
-            &m64, &n64, &k64,
-            a.as_ptr(), &lda64, tau.as_ptr(),
-            c.as_mut_ptr(), &ldc64,
-            work.as_mut_ptr(), &lwork, &mut info,
+            &side,
+            &trans,
+            &m64,
+            &n64,
+            &k64,
+            a.as_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            c.as_mut_ptr(),
+            &ldc64,
+            work.as_mut_ptr(),
+            &lwork,
+            &mut info,
         );
     }
     info as i32
 }
 
 #[cfg(not(stglm_matlab_blas))]
-fn call_dorgqr(
-    m: i32,
-    n: i32,
-    k: i32,
-    a: &mut [f64],
-    lda: i32,
-    tau: &[f64],
-) -> i32 {
+fn call_dorgqr(m: i32, n: i32, k: i32, a: &mut [f64], lda: i32, tau: &[f64]) -> i32 {
     unsafe { lapacke::dorgqr(lapacke::Layout::ColumnMajor, m, n, k, a, lda, tau) }
 }
 
 #[cfg(stglm_matlab_blas)]
-fn call_dorgqr(
-    m: i32,
-    n: i32,
-    k: i32,
-    a: &mut [f64],
-    lda: i32,
-    tau: &[f64],
-) -> i32 {
+fn call_dorgqr(m: i32, n: i32, k: i32, a: &mut [f64], lda: i32, tau: &[f64]) -> i32 {
     let m64 = m as MwSignedIndex;
     let n64 = n as MwSignedIndex;
     let k64 = k as MwSignedIndex;
@@ -507,9 +540,15 @@ fn call_dorgqr(
     let lwork_query: MwSignedIndex = -1;
     unsafe {
         dorgqr_(
-            &m64, &n64, &k64,
-            a.as_mut_ptr(), &lda64, tau.as_ptr(),
-            &mut work_size as *mut f64, &lwork_query, &mut info,
+            &m64,
+            &n64,
+            &k64,
+            a.as_mut_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            &mut work_size as *mut f64,
+            &lwork_query,
+            &mut info,
         );
     }
     if info != 0 {
@@ -519,9 +558,15 @@ fn call_dorgqr(
     let mut work = vec![0.0_f64; lwork as usize];
     unsafe {
         dorgqr_(
-            &m64, &n64, &k64,
-            a.as_mut_ptr(), &lda64, tau.as_ptr(),
-            work.as_mut_ptr(), &lwork, &mut info,
+            &m64,
+            &n64,
+            &k64,
+            a.as_mut_ptr(),
+            &lda64,
+            tau.as_ptr(),
+            work.as_mut_ptr(),
+            &lwork,
+            &mut info,
         );
     }
     info as i32

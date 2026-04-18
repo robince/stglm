@@ -1,5 +1,5 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(stglm_has_openblas)");
@@ -40,7 +40,7 @@ fn main() {
     println!("cargo:rustc-cfg=stglm_has_openblas");
 }
 
-fn link_macos_homebrew_openblas(root: &PathBuf, lib_dir: &PathBuf) {
+fn link_macos_homebrew_openblas(root: &Path, lib_dir: &Path) {
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
 
     // Prefer static archives on macOS so editable Python builds do not depend

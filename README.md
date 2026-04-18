@@ -26,6 +26,42 @@ On Windows (PowerShell):
 matlab -batch "cd('<repo-root>'); addpath('matlab'); build_mex"
 ```
 
+### Runtime Knobs
+
+Important runtime controls:
+
+- `STGLM_REDUCED_CTY_MODE`
+  - selects how reduced-apply builds `C'Y`
+  - supported values: `auto`, `dense`, `segmented`
+  - default is `auto`
+  - `auto` selects the dense baseline for dense/contiguous `C` layouts and the segmented path for sparse/segmented `C` layouts
+  - useful when comparing the sparse/segmented `C` path against the dense baseline, or when forcing one strategy for benchmarking/debugging
+- `num_threads`
+  - permutation batch option on prepared handles
+  - controls the outer Rust thread pool for `fit_many(...)` and `fit_many(..., 'output', 'npy')`
+  - exposed in Matlab/Python/FFI batch APIs
+- `block_size`
+  - permutation batch option on prepared handles
+  - controls how many permutations are grouped into one scheduling block
+  - affects both load balancing and I/O behavior, so benchmark it rather than assuming smaller is better
+- MATLAB BLAS thread pinning during benchmarks
+  - `build_mex` links the MEX build against MATLAB's own BLAS/LAPACK, not OpenBLAS
+  - for Matlab benchmarking, pin BLAS threads with `maxNumCompThreads(1)` when you want to measure outer permutation threading cleanly
+
+Example environment override:
+
+```bash
+STGLM_REDUCED_CTY_MODE=dense cargo test -p stglm-core --tests
+```
+
+From Matlab:
+
+```matlab
+setenv('STGLM_REDUCED_CTY_MODE', 'dense');
+addpath('matlab');
+build_mex;
+```
+
 ## Python
 
 The Python package is built with `maturin` from the Rust crate in
@@ -110,6 +146,15 @@ addpath('matlab');
 data = load('my_dataset.mat');  % expects X, C, labels, Y, optional opts/reference_betas
 result = stglm_smoke_real_data(data);
 ```
+
+Matlab benchmark modes in [`matlab/compare_matlab_vs_rust_apply.m`](matlab/compare_matlab_vs_rust_apply.m):
+
+- `scientific_end_to_end`
+  - full observed-fit and permutation comparison across Matlab and Rust paths
+  - use this when deciding what to run scientifically
+- `kernel_microbenchmark`
+  - prepares one real session and runs the controlled Rust permutation thread sweep only
+  - use this when tuning `num_threads`, `block_size`, `output`, and MATLAB BLAS thread pinning
 
 Generate a deterministic simulated dataset and run the Matlab smoke path:
 
@@ -198,6 +243,11 @@ Python normalization rules:
 - `copy="if_needed"` copies only when dtype or layout normalization is required
 - `copy="always"` always materializes normalized owned buffers
 - `copy="never"` rejects inputs that are not already in the required dtype and layout
+
+When inputs already satisfy the required dtype/layout, Rust borrows the normalized
+NumPy buffers directly for both one-shot fits and prepared permutation handles.
+Prepared permutation handles retain references to the normalized arrays, so treat
+those arrays as read-only for the lifetime of the prepared object.
 
 Dimension names:
 

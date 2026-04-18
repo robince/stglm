@@ -5,11 +5,14 @@ use std::sync::Mutex;
 use rayon::prelude::*;
 use rayon::ThreadPoolBuilder;
 
+use crate::apply::apply_workspace_reduced_into_with_scratch;
 use crate::error::StglmError;
-use crate::fit::fit_problem_into;
 use crate::input::{derive_class_count, validate_fixed_problem_inputs, FixedProblemDims};
-use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+use crate::matrix::{ColMajorMatrix, ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::npy::NpyWriter;
+use crate::scratch::FitScratch;
+use crate::segmented_c::build_reduced_cache_matrices;
+use crate::setup::build_workspace_for_problem_in_scratch;
 use crate::types::{
     FitOptions, PermutationBatchOptions, PermutationBatchOutput, PermutationFitDiagnostics,
     PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
@@ -27,11 +30,13 @@ unsafe extern "C" {
 }
 
 #[derive(Debug)]
-pub struct PreparedPermutationProblem {
-    problem: PreparedProblemData,
-    y: ColMajorMatrix,
+pub struct PreparedPermutationProblem<'a> {
+    problem: PreparedProblemData<'a>,
+    xty: ColMajorMatrix,
+    cty: ColMajorMatrix,
     fixed_dims: FixedProblemDims,
     opts: FitOptions,
+    scratch: Mutex<FitScratch>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -88,32 +93,55 @@ impl Drop for OpenBlasGuard {
     }
 }
 
-impl PreparedPermutationProblem {
+impl<'a> PreparedPermutationProblem<'a> {
     pub fn new(
-        x: ColMajorMatrix,
-        c: ColMajorTensor3,
-        y: ColMajorMatrix,
+        x: impl Into<ColMajorMatrixRef<'a>>,
+        c: impl Into<ColMajorTensor3Ref<'a>>,
+        y: impl Into<ColMajorMatrixRef<'a>>,
         opts: FitOptions,
     ) -> Result<Self, StglmError> {
-        let fixed_dims = validate_fixed_problem_inputs(&x, &c, &y, opts)?;
+        let x = x.into();
+        let c = c.into();
+        let y = y.into();
+        let fixed_dims = validate_fixed_problem_inputs(x, c, y, opts)?;
+        let problem = PreparedProblemData::new(x, c)?;
+        let (xty, cty) = build_reduced_cache_matrices(&problem, y, opts.voxel_chunk_size)?;
         Ok(Self {
-            problem: PreparedProblemData::new(x, c)?,
-            y,
+            problem,
+            xty,
+            cty,
             fixed_dims,
             opts,
+            scratch: Mutex::new(FitScratch::default()),
         })
     }
 
     pub fn fit(&self, labels: &[i32]) -> Result<crate::types::FitOutput, StglmError> {
         let dims = crate::input::derive_problem_dims(self.fixed_dims, labels)?;
         let mut betas = vec![f64::NAN; self.single_beta_len()?];
-        let diagnostics =
-            fit_problem_into(&self.problem, labels, &self.y, dims, self.opts, &mut betas)?;
+        let mut scratch = self.scratch.lock().map_err(|_| StglmError::InvalidOption {
+            name: "prepared_permutation_problem",
+            reason: "scratch workspace mutex is poisoned".to_string(),
+        })?;
+        let diagnostics = self.fit_reduced_into(labels, dims, &mut scratch, &mut betas)?;
         Ok(crate::types::FitOutput {
             betas,
             dims,
             diagnostics,
         })
+    }
+
+    pub fn fit_into(
+        &self,
+        labels: &[i32],
+        out_betas: &mut [f64],
+    ) -> Result<crate::types::FitDiagnostics, StglmError> {
+        let dims = crate::input::derive_problem_dims(self.fixed_dims, labels)?;
+        let mut scratch = self.scratch.lock().map_err(|_| StglmError::InvalidOption {
+            name: "prepared_permutation_problem",
+            reason: "scratch workspace mutex is poisoned".to_string(),
+        })?;
+        self.fit_reduced_into(labels, dims, &mut scratch, out_betas)
     }
 
     pub fn fit_many(
@@ -179,6 +207,62 @@ impl PreparedPermutationProblem {
         })
     }
 
+    pub fn fit_many_into_with_options(
+        &self,
+        labelings: &[i32],
+        permutation_count: usize,
+        out_betas: &mut [f64],
+        out_diags: &mut [PermutationFitDiagnostics],
+        options: PermutationBatchOptions,
+    ) -> Result<(), StglmError> {
+        let batch = self.prepare_batch(labelings, permutation_count, options)?;
+        let expected_len = batch
+            .single_len
+            .checked_mul(permutation_count)
+            .ok_or_else(|| StglmError::ShapeMismatch {
+                name: "betas",
+                expected: "non-overflowing single_len * permutation_count".to_string(),
+                actual: format!("{} * {} overflows", batch.single_len, permutation_count),
+            })?;
+        if out_betas.len() != expected_len {
+            return Err(StglmError::ShapeMismatch {
+                name: "betas",
+                expected: format!("{expected_len} values"),
+                actual: format!("{} values", out_betas.len()),
+            });
+        }
+        if out_diags.len() != permutation_count {
+            return Err(StglmError::ShapeMismatch {
+                name: "diagnostics",
+                expected: format!("{permutation_count} values"),
+                actual: format!("{} values", out_diags.len()),
+            });
+        }
+        let chunk_len = batch
+            .single_len
+            .checked_mul(batch.options.block_size)
+            .ok_or_else(|| StglmError::ShapeMismatch {
+                name: "betas",
+                expected: "non-overflowing single_len * block_size".to_string(),
+                actual: format!(
+                    "{} * {} overflows",
+                    batch.single_len, batch.options.block_size
+                ),
+            })?;
+
+        self.run_with_options(batch.options, || {
+            out_betas
+                .par_chunks_mut(chunk_len.max(1))
+                .zip(out_diags.par_chunks_mut(batch.options.block_size.max(1)))
+                .enumerate()
+                .for_each(|(chunk_index, (beta_chunk, diag_chunk))| {
+                    let start = chunk_index * batch.options.block_size;
+                    self.fit_memory_range(&batch, start, beta_chunk, diag_chunk);
+                });
+            Ok(())
+        })
+    }
+
     pub fn fit_many_to_npy<P: AsRef<Path>>(
         &self,
         labelings: &[i32],
@@ -237,12 +321,12 @@ impl PreparedPermutationProblem {
         }
     }
 
-    fn prepare_batch<'a>(
+    fn prepare_batch<'b>(
         &self,
-        labelings: &'a [i32],
+        labelings: &'b [i32],
         permutation_count: usize,
         options: PermutationBatchOptions,
-    ) -> Result<PreparedBatch<'a>, StglmError> {
+    ) -> Result<PreparedBatch<'b>, StglmError> {
         let expected_len = self
             .fixed_dims
             .n
@@ -299,6 +383,7 @@ impl PreparedPermutationProblem {
         beta_chunk: &mut [f64],
         diag_chunk: &mut [PermutationFitDiagnostics],
     ) {
+        let mut scratch = FitScratch::default();
         for (local_index, diag_slot) in diag_chunk.iter_mut().enumerate() {
             let permutation_index = start + local_index;
             if permutation_index >= batch.permutation_count {
@@ -310,6 +395,7 @@ impl PreparedPermutationProblem {
             *diag_slot = self.fit_one(
                 batch.labels(permutation_index),
                 batch.class_counts[permutation_index],
+                &mut scratch,
                 beta_out,
             );
         }
@@ -319,6 +405,7 @@ impl PreparedPermutationProblem {
         &self,
         labels: &[i32],
         class_count: usize,
+        scratch: &mut FitScratch,
         out_betas: &mut [f64],
     ) -> PermutationFitDiagnostics {
         let dims = ProblemDims {
@@ -330,7 +417,7 @@ impl PreparedPermutationProblem {
             v: self.fixed_dims.v,
         };
 
-        match fit_problem_into(&self.problem, labels, &self.y, dims, self.opts, out_betas) {
+        match self.fit_reduced_into(labels, dims, scratch, out_betas) {
             Ok(diagnostics) => PermutationFitDiagnostics {
                 invalid_trial_count: diagnostics.invalid_trial_count,
                 rank: diagnostics.rank,
@@ -375,6 +462,33 @@ impl PreparedPermutationProblem {
 
     pub fn voxel_count(&self) -> usize {
         self.fixed_dims.v
+    }
+
+    fn fit_reduced_into(
+        &self,
+        labels: &[i32],
+        dims: ProblemDims,
+        scratch: &mut FitScratch,
+        out_betas: &mut [f64],
+    ) -> Result<crate::types::FitDiagnostics, StglmError> {
+        let mut setup_opts = self.opts;
+        setup_opts.use_reduced_apply = true;
+        let workspace = build_workspace_for_problem_in_scratch(
+            &self.problem,
+            labels,
+            dims,
+            setup_opts,
+            &mut scratch.setup,
+        )?;
+        apply_workspace_reduced_into_with_scratch(
+            &workspace,
+            &self.xty,
+            &self.cty,
+            dims,
+            self.opts.voxel_chunk_size,
+            &mut scratch.apply,
+            out_betas,
+        )
     }
 }
 
@@ -462,6 +576,7 @@ impl NpyBatchSink {
             NpyWriter::reopen(&self.temp_diagnostics_path, self.diagnostics_payload_offset)?;
         let mut betas = vec![f64::NAN; batch.single_len];
         let mut nan_slab: Option<Vec<f64>> = None;
+        let mut scratch = FitScratch::default();
 
         for permutation_index in range.start..range.end {
             let labels = batch.labels(permutation_index);
@@ -472,13 +587,18 @@ impl NpyBatchSink {
                     expected: "non-overflowing permutation_index * single_len".to_string(),
                     actual: format!("{permutation_index} * {} overflows", batch.single_len),
                 })?;
-            let diag = prepared.fit_one(labels, batch.class_counts[permutation_index], &mut betas);
+            let diag = prepared.fit_one(
+                labels,
+                batch.class_counts[permutation_index],
+                &mut scratch,
+                &mut betas,
+            );
             if diag.status == STGLM_STATUS_OK {
                 beta_writer.write_f64_values(beta_offset, &betas)?;
                 write_diag_row(&mut diagnostics_writer, permutation_index, &diag)?;
             } else {
                 let nan_slab = nan_slab.get_or_insert_with(|| vec![f64::NAN; batch.single_len]);
-                beta_writer.write_f64_values(beta_offset, &nan_slab)?;
+                beta_writer.write_f64_values(beta_offset, nan_slab)?;
                 write_diag_row(&mut diagnostics_writer, permutation_index, &diag)?;
             }
         }
@@ -606,6 +726,61 @@ fn build_ranges(permutation_count: usize, block_size: usize) -> Vec<PermutationR
         start = end;
     }
     ranges
+}
+
+#[cfg(test)]
+mod tests {
+    use approx::assert_relative_eq;
+
+    use super::PreparedPermutationProblem;
+    use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
+    use crate::segmented_c::{with_test_reduced_cty_strategy, ReducedCtyStrategy};
+    use crate::types::FitOptions;
+
+    #[test]
+    fn segmented_prepare_matches_dense_prepare() {
+        let x = ColMajorMatrix::from_vec(6, 1, vec![1.0; 6]).unwrap();
+        let c = ColMajorTensor3::from_vec(
+            6,
+            4,
+            1,
+            vec![
+                1.0, 0.2, 0.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.3, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.2, 0.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0, 0.1, 0.0,
+            ],
+        )
+        .unwrap();
+        let y = ColMajorMatrix::from_vec(
+            6,
+            2,
+            vec![
+                0.2, 0.4, 0.6, 0.8, 1.0, 1.2, //
+                1.0, 0.9, 0.8, 0.7, 0.6, 0.5,
+            ],
+        )
+        .unwrap();
+        let labels = [0, 1, 0, 1];
+
+        let dense = with_test_reduced_cty_strategy(ReducedCtyStrategy::Dense, || {
+            PreparedPermutationProblem::new(&x, &c, &y, FitOptions::default())
+        })
+        .unwrap();
+        let segmented = with_test_reduced_cty_strategy(ReducedCtyStrategy::Segmented, || {
+            PreparedPermutationProblem::new(&x, &c, &y, FitOptions::default())
+        })
+        .unwrap();
+
+        let dense_fit = dense.fit(&labels).unwrap();
+        let segmented_fit = segmented.fit(&labels).unwrap();
+
+        assert_eq!(dense_fit.dims, segmented_fit.dims);
+        assert_eq!(dense_fit.diagnostics, segmented_fit.diagnostics);
+        for (lhs, rhs) in dense_fit.betas.iter().zip(segmented_fit.betas.iter()) {
+            assert_relative_eq!(lhs, rhs, epsilon = 1e-8);
+        }
+    }
 }
 
 fn write_diag_row(

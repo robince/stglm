@@ -100,9 +100,12 @@ def fit(
 
 
 class PreparedPermutationFit:
-    def __init__(self, native: Any, trial_count: int) -> None:
+    def __init__(self, native: Any, trial_count: int, x: NDArray[np.float64], c: NDArray[np.float64], y: NDArray[np.float64]) -> None:
         self._native = native
         self._trial_count = trial_count
+        self._x = x
+        self._c = c
+        self._y = y
 
     def fit(self, labels: Any) -> FitResult:
         labels_array = _normalize_labels(labels, copy_policy="if_needed")
@@ -239,7 +242,7 @@ def prepare_permutation_fit(
         rank_tol=rank_tol_value,
         voxel_chunk_size=voxel_chunk_size_value,
     )
-    return PreparedPermutationFit(native=native, trial_count=trial_count)
+    return PreparedPermutationFit(native=native, trial_count=trial_count, x=x, c=c, y=y)
 
 
 def open_permutation_npy(path: Any, mmap_mode: str = "r") -> NDArray[np.float64]:

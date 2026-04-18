@@ -33,13 +33,8 @@ fn repeated_one_shot_fit_matches_direct_ols_under_label_permutations() {
 #[test]
 fn prepared_single_fit_matches_repeated_one_shot_fit() {
     let fixture = small_multibasis_fixture();
-    let prepared = PreparedPermutationProblem::new(
-        fixture.x.clone(),
-        fixture.c.clone(),
-        fixture.y.clone(),
-        fixture.opts,
-    )
-    .unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(&fixture.x, &fixture.c, &fixture.y, fixture.opts).unwrap();
     let labelings = [vec![0, 1, 0, 1], vec![1, 0, 1, 0], vec![0, 0, 1, 1]];
 
     for labels in labelings {
@@ -83,7 +78,7 @@ fn prepared_batch_continues_past_relabel_local_failures() {
     .unwrap();
     let y = stglm_core::ColMajorMatrix::from_vec(6, 1, vec![0.2, 0.4, 0.6, 0.8, 1.0, 1.2]).unwrap();
     let prepared =
-        PreparedPermutationProblem::new(x, c, y, stglm_core::FitOptions::default()).unwrap();
+        PreparedPermutationProblem::new(&x, &c, &y, stglm_core::FitOptions::default()).unwrap();
     let labelings = vec![
         0, 1, 0, 1, //
         0, 1, 2, 3, //
@@ -110,13 +105,8 @@ fn prepared_batch_continues_past_relabel_local_failures() {
 #[test]
 fn npy_batch_output_matches_in_memory_batch_output() {
     let fixture = small_multibasis_fixture();
-    let prepared = PreparedPermutationProblem::new(
-        fixture.x.clone(),
-        fixture.c.clone(),
-        fixture.y.clone(),
-        fixture.opts,
-    )
-    .unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(&fixture.x, &fixture.c, &fixture.y, fixture.opts).unwrap();
     let labelings = vec![
         0, 1, 0, 1, //
         1, 0, 1, 0, //
@@ -181,7 +171,7 @@ fn npy_batch_output_marks_failed_relabelings_with_nan_slabs_and_status_rows() {
     .unwrap();
     let y = stglm_core::ColMajorMatrix::from_vec(6, 1, vec![0.2, 0.4, 0.6, 0.8, 1.0, 1.2]).unwrap();
     let prepared =
-        PreparedPermutationProblem::new(x, c, y, stglm_core::FitOptions::default()).unwrap();
+        PreparedPermutationProblem::new(&x, &c, &y, stglm_core::FitOptions::default()).unwrap();
     let labelings = vec![
         0, 1, 0, 1, //
         0, 1, 2, 3, //
@@ -209,13 +199,8 @@ fn npy_batch_output_marks_failed_relabelings_with_nan_slabs_and_status_rows() {
 #[test]
 fn batch_options_preserve_serial_parallel_memory_equality() {
     let fixture = small_multibasis_fixture();
-    let prepared = PreparedPermutationProblem::new(
-        fixture.x.clone(),
-        fixture.c.clone(),
-        fixture.y.clone(),
-        fixture.opts,
-    )
-    .unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(&fixture.x, &fixture.c, &fixture.y, fixture.opts).unwrap();
     let labelings = vec![
         0, 1, 0, 1, //
         1, 0, 1, 0, //
@@ -268,13 +253,8 @@ fn batch_options_preserve_serial_parallel_memory_equality() {
 #[test]
 fn batch_options_preserve_serial_parallel_npy_equality() {
     let fixture = small_multibasis_fixture();
-    let prepared = PreparedPermutationProblem::new(
-        fixture.x.clone(),
-        fixture.c.clone(),
-        fixture.y.clone(),
-        fixture.opts,
-    )
-    .unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(&fixture.x, &fixture.c, &fixture.y, fixture.opts).unwrap();
     let labelings = vec![
         0, 1, 0, 1, //
         1, 0, 1, 0, //
@@ -326,13 +306,8 @@ fn batch_options_preserve_serial_parallel_npy_equality() {
 #[test]
 fn batch_options_reject_zero_values() {
     let fixture = small_multibasis_fixture();
-    let prepared = PreparedPermutationProblem::new(
-        fixture.x.clone(),
-        fixture.c.clone(),
-        fixture.y.clone(),
-        fixture.opts,
-    )
-    .unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(&fixture.x, &fixture.c, &fixture.y, fixture.opts).unwrap();
     let labelings = vec![0, 1, 0, 1];
 
     let num_threads_err = prepared

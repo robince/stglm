@@ -139,7 +139,10 @@ perm = stglm.prepare_permutation_fit(X, C, Y,
                                       copy="if_needed")
 ```
 
-Takes the same inputs as `fit` except `labels` (provided later per permutation). Owns copies of X, C, Y internally.
+Takes the same inputs as `fit` except `labels` (provided later per permutation).
+When `copy="if_needed"` or `copy="never"` can reuse the normalized arrays, the prepared
+object borrows those NumPy buffers instead of copying them. Do not mutate `X`, `C`,
+or `Y` for the lifetime of the prepared object.
 
 ### Single Permutation Fit
 

@@ -14,6 +14,9 @@ function varargout = stglm_fit(varargin)
 %     opts   - (optional) struct with fields:
 %                rank_tol          - rank tolerance (default 1e-10)
 %                voxel_chunk_size  - voxel processing chunk size (default 256)
+%                use_reduced_apply - logical/scalar flag selecting the
+%                                    reduced-apply path for one-shot fits
+%                                    (default false)
 %
 %   Outputs:
 %     betas  - (N x B x V) double, per-trial basis coefficient estimates
