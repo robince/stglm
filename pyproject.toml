@@ -7,6 +7,7 @@ name = "stglm"
 version = "0.1.0"
 description = "NumPy-friendly Python wrapper for the stglm Rust core"
 readme = "README.md"
+license = "GPL-3.0-only"
 requires-python = ">=3.10"
 dependencies = ["numpy>=2.0"]
 
