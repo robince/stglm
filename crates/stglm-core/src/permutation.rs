@@ -426,14 +426,19 @@ impl<'a> PreparedPermutationProblem<'a> {
                 status: STGLM_STATUS_OK,
                 error: None,
             },
-            Err(err) => PermutationFitDiagnostics {
-                invalid_trial_count: 0,
-                rank: 0,
-                rcond_estimate: f64::NAN,
-                class_count,
-                status: status_code_for_error(&err),
-                error: Some(err.to_string()),
-            },
+            Err(err) => {
+                // The caller's buffer may hold stale or partially written
+                // values, so a failed permutation overwrites its whole slot.
+                out_betas.fill(f64::NAN);
+                PermutationFitDiagnostics {
+                    invalid_trial_count: 0,
+                    rank: 0,
+                    rcond_estimate: f64::NAN,
+                    class_count,
+                    status: status_code_for_error(&err),
+                    error: Some(err.to_string()),
+                }
+            }
         }
     }
 
