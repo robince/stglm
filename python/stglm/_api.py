@@ -237,7 +237,7 @@ def sum_condition_blocks(C: Any, labels: Any) -> ConditionBlocks:
     Absent labels are omitted rather than returned as zero blocks.
 
     Returns `S` with shape `(k, b, t)` and the sorted label value of each
-    condition in `condition_ids`.
+    condition in `condition_ids`, which keeps the dtype of `labels`.
     """
 
     c = np.asarray(C)
@@ -262,7 +262,7 @@ def sum_condition_blocks(C: Any, labels: Any) -> ConditionBlocks:
     condition_ids, inverse = np.unique(label_array, return_inverse=True)
     s = np.zeros((condition_ids.size, c.shape[1], c.shape[2]), dtype=np.float64)
     np.add.at(s, inverse.reshape(-1), c.astype(np.float64, copy=False))
-    return ConditionBlocks(S=s, condition_ids=condition_ids.astype(np.int64))
+    return ConditionBlocks(S=s, condition_ids=condition_ids)
 
 
 class PreparedPermutationFit:

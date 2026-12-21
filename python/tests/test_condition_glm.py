@@ -209,6 +209,14 @@ class SumConditionBlocksTests(unittest.TestCase):
         np.testing.assert_allclose(blocks.S[1], c[0] + c[2] + c[5])
         np.testing.assert_allclose(blocks.S[2], c[3])
 
+    def test_condition_ids_keep_the_label_dtype_and_value(self) -> None:
+        c = np.arange(12, dtype=float).reshape(3, 4)
+        big = 2**63  # does not fit in int64
+        blocks = stglm.sum_condition_blocks(c, np.array([big, 0, big], dtype=np.uint64))
+        self.assertEqual(blocks.condition_ids.dtype, np.uint64)
+        self.assertEqual(blocks.condition_ids.tolist(), [0, big])
+        np.testing.assert_allclose(blocks.S[1, 0], c[0] + c[2])
+
     def test_accepts_scalar_trial_blocks(self) -> None:
         c = np.arange(12, dtype=float).reshape(3, 4)
         blocks = stglm.sum_condition_blocks(c, [1, 1, 2])

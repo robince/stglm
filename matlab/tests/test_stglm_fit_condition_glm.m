@@ -190,6 +190,14 @@ verifyEqual(testCase, S(:, :, 2), C(:, :, 1) + C(:, :, 3) + C(:, :, 6), 'AbsTol'
 verifyEqual(testCase, S(:, :, 3), C(:, :, 4), 'AbsTol', 1e-12);
 end
 
+function testSumConditionBlocksKeepsLabelClassAndValue(testCase)
+C = reshape(1:12, 4, 3);
+big = intmax('uint64');  % does not fit in int64 or double
+[S, ids] = stglm_sum_condition_blocks(C, [big, uint64(0), big]);
+verifyEqual(testCase, ids, [uint64(0); big]);
+verifyEqual(testCase, S(:, 1, 2), C(:, 1) + C(:, 3));
+end
+
 function testSumConditionBlocksScalarAndSingleTrial(testCase)
 C = reshape(1:12, 4, 3);
 S = stglm_sum_condition_blocks(C, int32([1, 1, 2]));

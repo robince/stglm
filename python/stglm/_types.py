@@ -98,5 +98,5 @@ class ConditionGlmResult:
 class ConditionBlocks:
     S: NDArray[np.float64]
     """Summed condition blocks, shape (k, b, t)."""
-    condition_ids: NDArray[np.int64]
-    """Sorted label value for each condition in S."""
+    condition_ids: NDArray[np.integer]
+    """Sorted label value for each condition in S, with the dtype of the labels."""
