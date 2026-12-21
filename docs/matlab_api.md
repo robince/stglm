@@ -83,6 +83,85 @@ data = stglm_simulated_data(struct('trial_count', 4, 'basis_count', 2, 'voxel_co
 result = stglm_smoke_real_data(data);
 ```
 
+## Condition GLM
+
+`stglm_fit_condition_glm` fits one response per condition and the nuisance
+terms jointly by ordinary least squares, `Y = X*gamma + sum_k S(:,:,k)*alpha_k`.
+It needs no trial blocks, labels or MEX files. See
+[condition-glm-proposal.md](condition-glm-proposal.md) for the scientific
+background and the validation guidance.
+
+```matlab
+betas = stglm_fit_condition_glm(X, S, Y, B);
+[betas, info] = stglm_fit_condition_glm(X, S, Y, B, opts);
+```
+
+### Inputs
+
+| Arg | Shape | Description |
+|-----|-------|-------------|
+| `X` | `(T, P)` | Nuisance regressors (intercept, drift, motion) |
+| `S` | `(T, B, K)`, or `(T, B)` when `K = 1` | Condition blocks. Use `(T, 1, K)` for scalar conditions |
+| `Y` | `(T, V)` | Voxel time series |
+| `B` | scalar | Basis functions per condition. Required |
+| `opts` | struct | Optional: `rank_tol` (default `1e-10`), `voxel_chunk_size` (voxels per chunk when computing residuals, default `1024`) |
+
+`B` is required because MATLAB drops a trailing singleton dimension, so a
+pooled `T x B x 1` array arrives as `T x B`. That is indistinguishable from
+`K` scalar conditions by shape alone. `size(S, 2)` must equal `B`. This differs
+from `C` in `stglm_fit`, where a 2-D array means one basis function per trial.
+
+### Outputs
+
+| Output | Shape | Description |
+|--------|-------|-------------|
+| `betas` | `(K, B, V)` | Condition coefficients |
+| `info.gamma` | `(P, V)` | Nuisance coefficients |
+| `info.rss` | `(V, 1)` | Residual sum of squares per voxel |
+| `info.rank` | double | Numerical rank of the column-scaled design |
+| `info.column_count` | double | `P + K*B` |
+| `info.rcond` | double | Reciprocal condition number of the column-scaled design |
+| `info.row_count` | double | `T` |
+| `info.rows_minus_rank` | double | `T - rank`. Not an inferential degrees of freedom |
+
+Each design column is scaled to unit norm before factorizing, so the rank
+decision does not depend on column units. Rank-deficient designs raise
+`stglm_fit_condition_glm:rankDeficient` with a message naming every
+column involved, counted from 1, for example `S condition 2 basis 1`.
+
+### Summing trial blocks
+
+```matlab
+[S, condition_ids] = stglm_sum_condition_blocks(C, labels);
+betas = stglm_fit_condition_glm(X, S, Y, size(S, 2));
+```
+
+`C` is `(T, B, N)` or `(T, N)`. Labels can be any integer values, so combined
+labels such as `run*K + condition` give one curve per run and condition in a
+single joint fit. Absent labels are omitted, and `condition_ids` gives the
+sorted label value of each condition in `S`. Put run-specific intercepts and
+drift terms in `X`.
+
+### Example
+
+```matlab
+T = 200; B = 5;
+X = [ones(T, 1), linspace(-1, 1, T)'];
+S = zeros(T, B, 2);                 % two conditions, five FIR lags
+onsets = {6:20:190, 16:20:190};
+for k = 1:2
+    for onset = onsets{k}
+        for lag = 1:B
+            S(onset + lag - 1, lag, k) = 1;
+        end
+    end
+end
+Y = randn(T, 3);
+
+[betas, info] = stglm_fit_condition_glm(X, S, Y, B);
+size(betas)  % [2 5 3] = (K, B, V)
+```
+
 ## Permutation Testing
 
 ### Prepare
@@ -248,3 +327,4 @@ maxNumCompThreads(1);
 - X, C, and Y must share the same time axis `T`; apply censoring before calling
 - C uses `(T, B, N)` in Matlab vs `(n, b, t)` in Python — time axis differs
 - Output betas are `(N, B, V)` in Matlab vs `(v, b, n)` in Python
+- Condition GLM: `S` is `(T, B, K)` in Matlab vs `(k, b, t)` in Python, and betas are `(K, B, V)` vs `(v, b, k)`

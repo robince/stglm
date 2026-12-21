@@ -213,11 +213,114 @@ diags = stglm.load_permutation_diagnostics("permutation_betas.status.npy")
 # list[PermutationFitDiagnostics], length m
 ```
 
+## Condition GLM
+
+`fit_condition_glm` fits one response per condition and the nuisance terms
+jointly by ordinary least squares:
+
+    Y = X gamma + sum_k S_k alpha_k + error
+
+It needs no trial blocks or labels. Build each condition block `S_k` directly,
+for example by convolving the condition's event train with each basis
+function, or sum existing trial blocks with `sum_condition_blocks`. See
+[condition-glm-proposal.md](condition-glm-proposal.md) for the scientific
+background and the validation guidance.
+
+```python
+result = stglm.fit_condition_glm(X, S, Y,
+                                 rank_tol=1e-10,
+                                 voxel_chunk_size=1024,
+                                 check_finite=True,
+                                 copy="if_needed")
+```
+
+### Inputs
+
+| Arg | Shape | Description |
+|-----|-------|-------------|
+| `X` | `(t, p)` | Nuisance regressors (intercept, drift, motion) |
+| `S` | `(k, b, t)` | Condition blocks. Always 3-D: use `(1, b, t)` for a pooled fit and `(k, 1, t)` for scalar conditions |
+| `Y` | `(t, v)` | Voxel time series |
+
+Unlike `C` in `fit`, a 2-D `S` is rejected. The number of basis functions is
+never guessed from the number of dimensions.
+
+Copy policies are the same as for `fit`. `voxel_chunk_size` only limits the
+memory used to compute residuals. `check_finite=False` skips the check of `Y`
+only, and a voxel with non-finite data then gets NaN results.
+
+### Return
+
+`ConditionGlmResult` with fields:
+
+| Field | Shape | Description |
+|-------|-------|-------------|
+| `betas` | `(v, b, k)` | Condition coefficients |
+| `gamma` | `(v, p)` | Nuisance coefficients |
+| `rss` | `(v,)` | Residual sum of squares per voxel |
+| `diagnostics` | `ConditionGlmDiagnostics` | See below |
+| `dims` | `ConditionGlmDims` | `t`, `p`, `b`, `k`, `v` |
+
+`ConditionGlmDiagnostics` fields:
+
+| Field | Description |
+|-------|-------------|
+| `rank` | Numerical rank of the column-scaled design |
+| `column_count` | `p + k * b` |
+| `rcond` | Reciprocal condition number of the column-scaled design |
+| `row_count` | `t` |
+| `rows_minus_rank` | `t - rank`. Not an inferential degrees of freedom: filtering and temporal correlation reduce the effective value |
+
+### Numerical behaviour
+
+Each design column is scaled to unit norm before factorizing, and
+coefficients are returned in the original units. The rank decision therefore
+does not depend on the units of each column. Rank-deficient designs, including
+all-zero columns, raise `StglmInputError` with a message that names every
+column involved, counted from 0, for example `S condition 1 basis 0`.
+
+The fit is written in NumPy, and the MATLAB function follows the same steps.
+Both are tested against `tests/fixtures/condition_glm.json`, which also checks
+that the betas from `fit` equal the condition estimate plus the trial
+correction.
+
+### Summing trial blocks
+
+```python
+blocks = stglm.sum_condition_blocks(C, labels)
+result = stglm.fit_condition_glm(X, blocks.S, Y)
+```
+
+`C` is `(n, b, t)` or `(n, t)`. Labels can be any integers, so combined labels
+such as `run * K + condition` give one curve per run and condition in a single
+joint fit. Absent labels are omitted, and `blocks.condition_ids` gives the
+sorted label value of each condition in `blocks.S`. The fit does not know about
+runs: put run-specific intercepts and drift terms in `X`.
+
+### Example
+
+```python
+import numpy as np
+import stglm
+
+t, b = 200, 5
+X = np.column_stack([np.ones(t), np.linspace(-1, 1, t)])
+S = np.zeros((2, b, t))                 # two conditions, five FIR lags
+for k, onsets in enumerate([range(5, 190, 20), range(15, 190, 20)]):
+    for onset in onsets:
+        for lag in range(b):
+            S[k, lag, onset + lag] = 1.0
+Y = np.random.default_rng(0).normal(size=(t, 3))
+
+result = stglm.fit_condition_glm(X, S, Y)
+print(result.betas.shape)  # (3, 5, 2) = (v, b, k)
+```
+
 ## Errors
 
 | Exception | When |
 |-----------|------|
-| `stglm.StglmInputError` | Shape mismatch, invalid labels, non-finite values, bad options |
+| `stglm.StglmInputError` | Shape mismatch, invalid labels, non-finite values, bad options, rank-deficient condition design |
 | `stglm.StglmSolverError` | Internal solver failure |
 | `stglm.StglmError` | Base class for both |
 

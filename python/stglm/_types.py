@@ -54,3 +54,49 @@ class PermutationNpyResult:
     shape: tuple[int, int, int, int]
     dtype: str
     fortran_order: bool
+
+
+@dataclass(frozen=True)
+class ConditionGlmDiagnostics:
+    """Diagnostics for a condition-level fit.
+
+    `rcond` is the reciprocal condition number of the column-scaled design: its
+    smallest singular value over its largest. `rows_minus_rank` is not an
+    inferential degrees of freedom: filtering and temporal correlation reduce
+    the effective value.
+    """
+
+    rank: int
+    column_count: int
+    rcond: float
+    row_count: int
+    rows_minus_rank: int
+
+
+@dataclass(frozen=True)
+class ConditionGlmDims:
+    t: int
+    p: int
+    b: int
+    k: int
+    v: int
+
+
+@dataclass(frozen=True)
+class ConditionGlmResult:
+    betas: NDArray[np.float64]
+    """Condition coefficients, shape (v, b, k)."""
+    gamma: NDArray[np.float64]
+    """Nuisance coefficients, shape (v, p)."""
+    rss: NDArray[np.float64]
+    """Residual sum of squares per voxel, shape (v,)."""
+    diagnostics: ConditionGlmDiagnostics
+    dims: ConditionGlmDims
+
+
+@dataclass(frozen=True)
+class ConditionBlocks:
+    S: NDArray[np.float64]
+    """Summed condition blocks, shape (k, b, t)."""
+    condition_ids: NDArray[np.integer]
+    """Sorted label value for each condition in S, with the dtype of the labels."""
