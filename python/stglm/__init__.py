@@ -1,11 +1,17 @@
 from ._api import (
     PreparedPermutationFit,
     fit,
+    fit_condition_glm,
     load_permutation_diagnostics,
     open_permutation_npy,
     prepare_permutation_fit,
+    sum_condition_blocks,
 )
 from ._types import (
+    ConditionBlocks,
+    ConditionGlmDiagnostics,
+    ConditionGlmDims,
+    ConditionGlmResult,
     FitDiagnostics,
     FitResult,
     PermutationBatchResult,
@@ -16,6 +22,10 @@ from ._types import (
 from ._native import StglmError, StglmInputError, StglmSolverError
 
 __all__ = [
+    "ConditionBlocks",
+    "ConditionGlmDiagnostics",
+    "ConditionGlmDims",
+    "ConditionGlmResult",
     "FitDiagnostics",
     "FitResult",
     "PermutationBatchResult",
@@ -27,7 +37,9 @@ __all__ = [
     "StglmInputError",
     "StglmSolverError",
     "fit",
+    "fit_condition_glm",
     "load_permutation_diagnostics",
     "open_permutation_npy",
     "prepare_permutation_fit",
+    "sum_condition_blocks",
 ]
