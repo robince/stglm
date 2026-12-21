@@ -661,7 +661,11 @@ fn build_trial_corrections_into(
         // separately.
         let gram = v_trial.transpose_gemm(&v_trial)?;
 
-        if let Some(gram_inv) = invert_square(&gram, opts.rank_tol)? {
+        let c_norms_sq: Vec<f64> = (0..dims.b)
+            .map(|basis| dot_column_self(&c_trial.column_block_view(basis, 1)))
+            .collect();
+
+        if let Some(gram_inv) = invert_residual_gram(&gram, &c_norms_sq, opts.rank_tol)? {
             // The spec defines R_i = G_i^{-1}(I - M_i) and applies R_i^T P_i.
             // We store (I - M_i) G_i^{-1} instead and apply R * P directly,
             // which yields the same result: ((I-M) G^{-1}) P = R_spec^T P.
@@ -698,7 +702,8 @@ fn build_trial_corrections_scalar(
         let c_trial = c.trial_view(trial);
         let v_trial = v_flat.column_block_view(trial, 1);
         let gram = dot_column_self(&v_trial);
-        if !scalar_inverse_is_valid(gram, opts.rank_tol) {
+        let c_norm_sq = dot_column_self(&c_trial);
+        if !residual_gram_is_valid(gram, c_norm_sq, opts.rank_tol) {
             continue;
         }
 
@@ -743,7 +748,7 @@ fn build_trial_corrections_scalar_from_projection(
         let c_norm_sq = dot_column_self(&c_trial);
         let fitted_norm_sq = quadratic_form(ata, &coeff_trial);
         let gram = (c_norm_sq - fitted_norm_sq).max(0.0);
-        if !scalar_inverse_is_valid(gram, opts.rank_tol) {
+        if !residual_gram_is_valid(gram, c_norm_sq, opts.rank_tol) {
             continue;
         }
 
@@ -829,10 +834,22 @@ fn pinv_times_pinv_transpose(a_pinv: &ColMajorMatrix) -> Result<ColMajorMatrix, 
     Ok(out)
 }
 
-fn scalar_inverse_is_valid(value: f64, rank_tol: f64) -> bool {
-    let scale = value.abs().max(1.0);
-    let pivot_floor = (rank_tol * scale).max(f64::EPSILON);
-    value.abs() > pivot_floor
+/// Smallest fraction of a trial regressor's squared norm that must remain after
+/// projecting out the base design for the trial to count as estimable.
+///
+/// The reduced scalar path computes the residual Gram as a difference of two
+/// numbers of size `||C_i||^2`, so it carries rounding error of a modest
+/// multiple of machine epsilon times `||C_i||^2`. The floor keeps that error
+/// from passing as signal when the caller asks for a very small `rank_tol`.
+fn relative_gram_floor(rank_tol: f64) -> f64 {
+    const ROUNDING_FLOOR: f64 = 64.0 * f64::EPSILON;
+    rank_tol.max(ROUNDING_FLOOR)
+}
+
+/// Judges the residual Gram against the trial's own squared norm, so the result
+/// does not depend on the units of `C`. An all-zero regressor is invalid.
+fn residual_gram_is_valid(gram: f64, c_norm_sq: f64, rank_tol: f64) -> bool {
+    gram > relative_gram_floor(rank_tol) * c_norm_sq
 }
 
 fn identity_minus(matrix: &ColMajorMatrix) -> ColMajorMatrix {
@@ -849,74 +866,66 @@ fn identity_minus(matrix: &ColMajorMatrix) -> ColMajorMatrix {
     out
 }
 
-fn invert_square(
-    matrix: &ColMajorMatrix,
+/// Inverts the symmetric positive semidefinite residual Gram of one trial, or
+/// returns `None` if the trial's basis columns are not separately estimable.
+///
+/// Row and column `b` are first divided by the norm of the original regressor
+/// column `b`. Each pivot is then the fraction of that column's squared norm
+/// left after removing the base design and the basis columns already
+/// eliminated, which is the B > 1 form of `residual_gram_is_valid` and does not
+/// depend on the units of any column.
+///
+/// Pivots are taken from the diagonal, largest first. Swapping rows only could
+/// pick an off-diagonal entry, which is of the order of the square root of the
+/// diagonal one and would hide a nearly degenerate column.
+fn invert_residual_gram(
+    gram: &ColMajorMatrix,
+    c_norms_sq: &[f64],
     rank_tol: f64,
 ) -> Result<Option<ColMajorMatrix>, StglmError> {
-    if matrix.rows() != matrix.cols() {
+    let n = gram.rows();
+    if n != gram.cols() || n != c_norms_sq.len() {
         return Err(StglmError::ShapeMismatch {
-            name: "square inverse",
-            expected: "square matrix".to_string(),
-            actual: format!("{}x{}", matrix.rows(), matrix.cols()),
+            name: "residual Gram inverse",
+            expected: format!("{0}x{0}", c_norms_sq.len()),
+            actual: format!("{}x{}", gram.rows(), gram.cols()),
         });
     }
-
-    let n = matrix.rows();
-    if n == 0 {
-        return Ok(Some(ColMajorMatrix::zeros(0, 0)?));
+    if c_norms_sq.iter().any(|&norm_sq| norm_sq <= 0.0) {
+        return Ok(None);
     }
+    let norms: Vec<f64> = c_norms_sq.iter().map(|norm_sq| norm_sq.sqrt()).collect();
 
-    let width = n.checked_mul(2).ok_or_else(|| StglmError::ShapeMismatch {
-        name: "square inverse",
-        expected: "non-overflowing augmented width".to_string(),
-        actual: format!("{n} * 2 overflowed"),
-    })?;
-    let total = n
-        .checked_mul(width)
-        .ok_or_else(|| StglmError::ShapeMismatch {
-            name: "square inverse",
-            expected: "non-overflowing augmented allocation".to_string(),
-            actual: format!("{n} * {width} overflowed"),
-        })?;
-    let mut aug = vec![0.0; total];
-
+    // Row-major [scaled Gram | I], reduced in place to [I | scaled inverse].
+    let width = 2 * n;
+    let mut aug = vec![0.0; n * width];
     for row in 0..n {
         for col in 0..n {
-            aug[row * width + col] = matrix.as_slice()[col * n + row];
+            aug[row * width + col] = gram.as_slice()[col * n + row] / norms[row] / norms[col];
         }
         aug[row * width + n + row] = 1.0;
     }
 
-    let scale = matrix
-        .as_slice()
-        .iter()
-        .fold(0.0_f64, |max_value, &value| max_value.max(value.abs()))
-        .max(1.0);
-    let pivot_floor = (rank_tol * scale).max(f64::EPSILON);
-    for pivot in 0..n {
-        let mut best_row = pivot;
-        let mut best_abs = aug[pivot * width + pivot].abs();
-        for row in pivot + 1..n {
-            let value = aug[row * width + pivot].abs();
-            if value > best_abs {
-                best_abs = value;
-                best_row = row;
+    let pivot_floor = relative_gram_floor(rank_tol);
+    let mut eliminated = vec![false; n];
+    for _ in 0..n {
+        let mut pivot = None;
+        let mut diag = pivot_floor;
+        for candidate in 0..n {
+            let value = aug[candidate * width + candidate];
+            if !eliminated[candidate] && value > diag {
+                pivot = Some(candidate);
+                diag = value;
             }
         }
-        if best_abs <= pivot_floor {
+        let Some(pivot) = pivot else {
             return Ok(None);
-        }
-        if best_row != pivot {
-            for col in 0..width {
-                aug.swap(pivot * width + col, best_row * width + col);
-            }
-        }
+        };
+        eliminated[pivot] = true;
 
-        let diag = aug[pivot * width + pivot];
         for col in 0..width {
             aug[pivot * width + col] /= diag;
         }
-
         for row in 0..n {
             if row == pivot {
                 continue;
@@ -934,7 +943,7 @@ fn invert_square(
     let mut inverse = vec![0.0; n * n];
     for col in 0..n {
         for row in 0..n {
-            inverse[col * n + row] = aug[row * width + n + col];
+            inverse[col * n + row] = aug[row * width + n + col] / norms[row] / norms[col];
         }
     }
 
@@ -943,7 +952,7 @@ fn invert_square(
 
 #[cfg(test)]
 mod tests {
-    use super::build_workspace_for_problem;
+    use super::{build_workspace_for_problem, invert_residual_gram, residual_gram_is_valid};
     use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
     use crate::types::{FitOptions, ProblemDims};
     use crate::workspace::ProblemData;
@@ -996,5 +1005,60 @@ mod tests {
             workspace.valid.iter().filter(|&&ok| !ok).count(),
             workspace.diagnostics.invalid_trial_count
         );
+    }
+
+    #[test]
+    fn residual_gram_validity_is_relative_to_the_regressor() {
+        for norm_sq in [1e-12, 1.0, 1e12] {
+            assert!(residual_gram_is_valid(1e-3 * norm_sq, norm_sq, 1e-10));
+            assert!(!residual_gram_is_valid(1e-11 * norm_sq, norm_sq, 1e-10));
+            // Rounding error stays invalid even for a tolerance below it.
+            assert!(!residual_gram_is_valid(
+                f64::EPSILON * norm_sq,
+                norm_sq,
+                1e-30
+            ));
+        }
+        assert!(!residual_gram_is_valid(0.0, 0.0, 1e-10));
+    }
+
+    #[test]
+    fn residual_gram_inverse_is_equivariant_to_basis_units() {
+        let gram = [0.5, 0.2, 0.2, 0.4];
+        let reference = {
+            let matrix = ColMajorMatrix::from_vec(2, 2, gram.to_vec()).unwrap();
+            invert_residual_gram(&matrix, &[1.0, 1.0], 1e-10)
+                .unwrap()
+                .unwrap()
+        };
+        let units = [1e-6, 1e6];
+        let mut scaled = gram.to_vec();
+        for col in 0..2 {
+            for row in 0..2 {
+                scaled[col * 2 + row] *= units[row] * units[col];
+            }
+        }
+        let scaled = ColMajorMatrix::from_vec(2, 2, scaled).unwrap();
+        let inverse = invert_residual_gram(&scaled, &[1e-12, 1e12], 1e-10)
+            .unwrap()
+            .unwrap();
+        for col in 0..2 {
+            for row in 0..2 {
+                let idx = col * 2 + row;
+                let expected = reference.as_slice()[idx] / units[row] / units[col];
+                let actual = inverse.as_slice()[idx];
+                assert!((actual - expected).abs() <= 1e-12 * expected.abs());
+            }
+        }
+    }
+
+    #[test]
+    fn residual_gram_inverse_rejects_one_degenerate_basis_column() {
+        // Column 0 keeps 1e-12 of its norm. Its off-diagonal entry of 1e-7 is
+        // above the tolerance and must not be used as a pivot.
+        let gram = ColMajorMatrix::from_vec(2, 2, vec![1e-12, 1e-7, 1e-7, 1.0]).unwrap();
+        assert!(invert_residual_gram(&gram, &[1.0, 1.0], 1e-10)
+            .unwrap()
+            .is_none());
     }
 }

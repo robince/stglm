@@ -51,7 +51,7 @@ result = stglm.fit(X, C, labels, Y,
 
 | Kwarg | Type | Default | Description |
 |-------|------|---------|-------------|
-| `rank_tol` | float | `1e-10` | Tolerance for numerical rank detection in pivoted QR |
+| `rank_tol` | float | `1e-10` | Tolerance for numerical rank detection in pivoted QR. Also the smallest fraction of a trial regressor's squared norm that must remain after projecting out the base design; trials below it are invalid (NaN) |
 | `voxel_chunk_size` | int | `256` | Voxels processed per chunk (bounds peak memory) |
 | `check_finite` | bool | `True` | Verify all inputs contain finite values |
 | `copy` | str | `"if_needed"` | Copy policy: `"if_needed"`, `"always"`, or `"never"` |
