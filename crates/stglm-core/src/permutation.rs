@@ -702,8 +702,7 @@ fn auto_block_size(permutation_count: usize, num_threads: usize, single_len: usi
     }
 
     let target_blocks = (4 * num_threads).max(1);
-    let base_block_size =
-        permutation_count / target_blocks + usize::from(permutation_count % target_blocks != 0);
+    let base_block_size = permutation_count.div_ceil(target_blocks);
     let beta_bytes_per_perm = 8usize.saturating_mul(single_len);
     // These v1 constants match the batch-plan heuristic: keep blocks larger
     // when each permutation writes little data, and smaller when each
