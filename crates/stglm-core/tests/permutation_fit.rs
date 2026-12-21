@@ -4,7 +4,9 @@ use approx::assert_relative_eq;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-use stglm_core::{fit_class_lss, PermutationBatchOptions, PreparedPermutationProblem};
+use stglm_core::{
+    fit_class_lss, PermutationBatchOptions, PermutationFitDiagnostics, PreparedPermutationProblem,
+};
 use support::{small_multibasis_fixture, trialwise_direct_ols};
 
 #[test]
@@ -100,6 +102,62 @@ fn prepared_batch_continues_past_relabel_local_failures() {
     assert!(batch.betas[single_len..2 * single_len]
         .iter()
         .all(|value| value.is_nan()));
+}
+
+#[test]
+fn in_memory_batch_into_overwrites_failed_relabelings_with_nan() {
+    let x = stglm_core::ColMajorMatrix::from_vec(6, 1, vec![1.0; 6]).unwrap();
+    let c = stglm_core::ColMajorTensor3::from_vec(
+        6,
+        4,
+        2,
+        vec![
+            1.0, 0.1, 0.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.2, 0.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.1, 0.0, 0.0, //
+            0.0, 0.0, 0.0, 1.0, 0.2, 0.0, //
+            0.0, 0.0, 0.0, 0.0, 1.0, 0.1, //
+            0.0, 0.0, 0.0, 0.0, 0.0, 1.0, //
+            0.5, 0.0, 0.1, 0.0, 0.0, 0.0, //
+            0.0, 0.5, 0.0, 0.1, 0.0, 0.0,
+        ],
+    )
+    .unwrap();
+    let y = stglm_core::ColMajorMatrix::from_vec(6, 1, vec![0.2, 0.4, 0.6, 0.8, 1.0, 1.2]).unwrap();
+    let prepared =
+        PreparedPermutationProblem::new(&x, &c, &y, stglm_core::FitOptions::default()).unwrap();
+    let labelings = vec![
+        0, 1, 0, 1, //
+        0, 1, 2, 3,
+    ];
+    let single_len = 8;
+    let expected = prepared.fit(&labelings[..4]).unwrap();
+
+    // Cover both one block for the whole batch and one block per permutation.
+    for block_size in [1, 2] {
+        let sentinel = -12345.0;
+        let mut betas = vec![sentinel; 2 * single_len];
+        let mut diagnostics = vec![PermutationFitDiagnostics::default(); 2];
+        prepared
+            .fit_many_into_with_options(
+                &labelings,
+                2,
+                &mut betas,
+                &mut diagnostics,
+                PermutationBatchOptions {
+                    num_threads: Some(1),
+                    block_size: Some(block_size),
+                },
+            )
+            .unwrap();
+
+        assert_eq!(diagnostics[0].status, 0);
+        assert_ne!(diagnostics[1].status, 0);
+        for (lhs, rhs) in betas[..single_len].iter().zip(expected.betas.iter()) {
+            assert_eq!(lhs.to_bits(), rhs.to_bits());
+        }
+        assert!(betas[single_len..].iter().all(|value| value.is_nan()));
+    }
 }
 
 #[test]

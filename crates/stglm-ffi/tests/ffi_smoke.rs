@@ -129,3 +129,73 @@ fn prepared_permutation_handle_supports_single_and_batch_fit() {
 
     unsafe { stglm_perm_free(handle) };
 }
+
+#[test]
+fn batch_fit_overwrites_failed_permutation_with_nan() {
+    let x = [1.0; 6];
+    let c = [
+        1.0, 0.1, 0.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.2, 0.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.1, 0.0, 0.0, //
+        0.0, 0.0, 0.0, 1.0, 0.2, 0.0, //
+        0.0, 0.0, 0.0, 0.0, 1.0, 0.1, //
+        0.0, 0.0, 0.0, 0.0, 0.0, 1.0, //
+        0.5, 0.0, 0.1, 0.0, 0.0, 0.0, //
+        0.0, 0.5, 0.0, 0.1, 0.0, 0.0,
+    ];
+    let y = [0.2, 0.4, 0.6, 0.8, 1.0, 1.2];
+    let dims = StglmDims {
+        t: 6,
+        p: 1,
+        n: 4,
+        b: 2,
+        k: 0,
+        v: 1,
+    };
+    let opts = StglmOptions {
+        rank_tol: 1e-10,
+        voxel_chunk_size: 32,
+        use_reduced_apply: 0,
+        reserved: [0; 7],
+    };
+
+    let mut handle = ptr::null_mut();
+    let prepare_status =
+        unsafe { stglm_perm_prepare(x.as_ptr(), c.as_ptr(), y.as_ptr(), dims, opts, &mut handle) };
+    assert_eq!(prepare_status, STGLM_STATUS_OK);
+
+    let labelings = [0_i32, 1, 0, 1, 0, 1, 2, 3];
+    let mut expected = [0.0; 8];
+    let fit_status = unsafe {
+        stglm_perm_fit(
+            handle,
+            labelings.as_ptr(),
+            expected.as_mut_ptr(),
+            ptr::null_mut(),
+        )
+    };
+    assert_eq!(fit_status, STGLM_STATUS_OK);
+
+    // MATLAB passes zeroed output, so a failed slot must not stay at zero.
+    let mut out = [0.0; 16];
+    let mut diags = [StglmPermDiag::default(); 2];
+    let batch_status = unsafe {
+        stglm_perm_fit_many(
+            handle,
+            labelings.as_ptr(),
+            2,
+            out.as_mut_ptr(),
+            diags.as_mut_ptr(),
+        )
+    };
+    assert_eq!(batch_status, STGLM_STATUS_OK);
+    assert_eq!(diags[0].status, STGLM_STATUS_OK);
+    assert_ne!(diags[1].status, STGLM_STATUS_OK);
+    assert_eq!(
+        out[..8].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+    assert!(out[8..].iter().all(|value| value.is_nan()));
+
+    unsafe { stglm_perm_free(handle) };
+}
