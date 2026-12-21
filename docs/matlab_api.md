@@ -49,7 +49,7 @@ betas = stglm_fit(X, C, labels, Y, opts);
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `rank_tol` | double | `1e-10` | Tolerance for numerical rank detection |
+| `rank_tol` | double | `1e-10` | Tolerance for numerical rank detection. Also the smallest fraction of a trial regressor's squared norm that must remain after projecting out the base design; trials below it are invalid (NaN) |
 | `voxel_chunk_size` | int | `256` | Voxels processed per chunk |
 
 ### Outputs
