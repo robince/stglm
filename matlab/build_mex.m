@@ -33,7 +33,10 @@ if ismac
     end
 end
 
-status = system(sprintf('"%s" rustc -p stglm-ffi --release -- --crate-type staticlib', cargoExe));
+% Pass --crate-type to cargo itself, not to rustc after `--`, so that cargo
+% puts the library in target/release. Newer cargo versions no longer write
+% intermediate outputs to target/release/deps.
+status = system(sprintf('"%s" rustc -p stglm-ffi --release --crate-type staticlib', cargoExe));
 if status ~= 0
     error('build_mex:cargoFailed', 'cargo rustc failed with status %d using %s.', status, cargoExe);
 end

@@ -141,7 +141,12 @@ fn npy_batch_output_matches_in_memory_batch_output() {
             ]
         })
         .collect();
-    for (row, expected) in diag_values.chunks_exact(5).zip(expected_diag_rows.iter()) {
+    for (row, expected) in diag_values
+        .as_chunks::<5>()
+        .0
+        .iter()
+        .zip(expected_diag_rows.iter())
+    {
         for (lhs, rhs) in row.iter().zip(expected.iter()) {
             assert_relative_eq!(lhs, rhs, epsilon = 1e-12);
         }
@@ -369,8 +374,10 @@ fn load_npy_f64(path: &Path) -> (Vec<usize>, Vec<f64>) {
     let payload = &bytes[header_end..];
     assert_eq!(payload.len() % 8, 0);
     let values = payload
-        .chunks_exact(8)
-        .map(|chunk| f64::from_le_bytes(chunk.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|chunk| f64::from_le_bytes(*chunk))
         .collect();
     (shape, values)
 }
