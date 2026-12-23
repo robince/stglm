@@ -122,6 +122,28 @@ full = stglm_fit(X, C, int32(labels), Y, struct());
 verifySize(testCase, stglm_hrf_curve(basis, full, lags), [68, numel(lags), 2]);
 end
 
+function testSingleOnsetWithSeveralBasisFunctions(testCase)
+% MATLAB drops the trial dimension of C here, so T x B x 1 becomes T x B.
+frames = (0:59)';
+basis = stglm_fir_basis([0, 4], 1);
+C = stglm_trial_regressors(3, frames, basis);
+verifySize(testCase, C, [60, 4]);
+X = [ones(60, 1), frames];
+Y = [sin(frames), sqrt(frames)];
+
+% A trial that is alone in its class is reported as invalid, as in Python.
+[betas, diag] = stglm_fit(X, C, int32(0), Y, struct());
+verifySize(testCase, betas, [1, 4, 2]);
+verifyEqual(testCase, diag.invalid_trial_count, uint64(1));
+verifyTrue(testCase, all(isnan(betas(:))));
+
+% The condition GLM gives the estimate for a single event.
+S = stglm_sum_condition_blocks(C, 0);
+betas = stglm_fit_condition_glm(X, S, Y, basis.n_basis);
+expected = [X, C] \ Y;
+verifyEqual(testCase, reshape(betas, 4, 2), expected(3:6, :), 'AbsTol', 1e-10);
+end
+
 function testFirCurveIsItsBetas(testCase)
 basis = stglm_fir_basis([0, 3], 1);
 betas = reshape(1:12, 2, 3, 2);

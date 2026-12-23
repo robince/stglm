@@ -252,6 +252,8 @@ All times are in seconds, and lags are times since event onset.
   whole event, so the window should cover the event and its recovery. To fit
   events of several durations with one fixed HRF, convolve it with each
   duration and use one template per duration.
+- **One event in a class.** `fit` returns NaN for a trial that is the only one
+  with its label. Use `fit_condition_glm` for a condition with a single event.
 - **Template scale.** Values are used as given, so their scale sets the units of
   the betas.
 - **Memory.** `C` is dense. For a condition fit on a long recording, build one
