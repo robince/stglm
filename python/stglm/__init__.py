@@ -7,6 +7,15 @@ from ._api import (
     prepare_permutation_fit,
     sum_condition_blocks,
 )
+from ._hrf import (
+    HrfBasis,
+    bspline_basis,
+    evaluate_basis,
+    fir_basis,
+    hrf_curve,
+    template_basis,
+    trial_regressors,
+)
 from ._types import (
     ConditionBlocks,
     ConditionGlmDiagnostics,
@@ -28,6 +37,7 @@ __all__ = [
     "ConditionGlmResult",
     "FitDiagnostics",
     "FitResult",
+    "HrfBasis",
     "PermutationBatchResult",
     "PermutationFitDiagnostics",
     "PermutationNpyResult",
@@ -36,10 +46,16 @@ __all__ = [
     "StglmError",
     "StglmInputError",
     "StglmSolverError",
+    "bspline_basis",
+    "evaluate_basis",
+    "fir_basis",
     "fit",
     "fit_condition_glm",
+    "hrf_curve",
     "load_permutation_diagnostics",
     "open_permutation_npy",
     "prepare_permutation_fit",
     "sum_condition_blocks",
+    "template_basis",
+    "trial_regressors",
 ]

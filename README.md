@@ -192,6 +192,12 @@ Examples that belong in `C`:
 - one HRF-plus-derivative block per trial
 - one FIR block per trial
 
+Build `C` from event onsets with `stglm.trial_regressors` (Matlab:
+`stglm_trial_regressors`) and an FIR, B-spline or template basis. The same `C`
+serves the single-trial fit and the condition GLM. See
+[the Python reference](docs/python_api.md#building-regressors-from-event-onsets)
+or [the Matlab reference](docs/matlab_api.md#building-regressors-from-event-onsets).
+
 Planned Python layout:
 
 - input `C` for multi-basis fits: `(n, b, t)`

@@ -83,6 +83,66 @@ data = stglm_simulated_data(struct('trial_count', 4, 'basis_count', 2, 'voxel_co
 result = stglm_smoke_real_data(data);
 ```
 
+## Building Regressors from Event Onsets
+
+The same design step feeds both `stglm_fit` and `stglm_fit_condition_glm`.
+Choose a basis for the response shape, then build `C` from the event onsets.
+None of these functions need MEX files.
+
+```matlab
+basis = stglm_bspline_basis([0, 20], 10, struct('zero_start', true));
+C = stglm_trial_regressors(onsets, frame_times, basis);
+
+% One response per condition
+S = stglm_sum_condition_blocks(C, labels);
+betas = stglm_fit_condition_glm(X, S, Y, basis.n_basis);
+curves = stglm_hrf_curve(basis, betas, lags);                % (K, numel(lags), V)
+
+% One set of betas per trial
+trial_betas = stglm_fit(X, C, int32(labels), Y, struct());   % (N, B, V)
+```
+
+All times are in seconds, and lags are times since event onset.
+
+| Function | Returns |
+|----------|---------|
+| `stglm_fir_basis(window, bin_width)` | FIR basis: one coefficient per time bin. Makes no assumption about shape |
+| `stglm_bspline_basis(window, n_basis, opts)` | Cubic B-splines with even knots: a smooth curve with few coefficients. The curve is free at both ends unless `opts.zero_start` or `opts.zero_end` is true |
+| `stglm_template_basis(lags, values)` | Known shapes, such as an estimated or canonical HRF, one per column |
+| `stglm_trial_regressors(onsets, frame_times, basis, opts)` | `C` with shape `(T, B, N)` |
+| `stglm_hrf_curve(basis, betas, lags)` | Response curves, with the `B` dimension of `betas` replaced by lags |
+| `stglm_evaluate_basis(basis, lags)` | The basis functions themselves, `(numel(lags), B)`, for plotting or checking |
+
+- **Onsets between frames.** Each regressor is the basis evaluated at
+  `frame_time - onset`, so onsets are never rounded to a frame. FIR bin `i`
+  covers `start + (i-1)*bin_width <= lag < start + i*bin_width`.
+- **Several runs.** For concatenated runs, pass `opts.onset_runs` and
+  `opts.frame_runs`. Responses then stop at the end of their run, and times may
+  restart at zero in each run. Run intercepts and drift terms still belong in `X`.
+- **Event durations are not used.** The basis describes the response to the
+  whole event, so the window should cover the event and its recovery. To fit
+  events of several durations with one fixed HRF, convolve it with each
+  duration and use one template per duration.
+- **One event in a class.** `stglm_fit` returns NaN for a trial that is the only one
+  with its label. Use `stglm_fit_condition_glm` for a condition with a single event.
+- **Template scale.** Values are used as given, so their scale sets the units of
+  the betas.
+
+To estimate the response shape first and then get one amplitude per trial, turn
+the curve into a template:
+
+```matlab
+lags = 0:0.1:20;
+pooled = stglm_sum_condition_blocks(C, zeros(numel(onsets), 1));
+hrf = stglm_hrf_curve(basis, stglm_fit_condition_glm(X, pooled, Y, basis.n_basis), lags);
+C1 = stglm_trial_regressors(onsets, frame_times, stglm_template_basis(lags, hrf(1, :, voxel)));
+amplitudes = stglm_fit(X, C1, int32(labels), Y, struct());   % (N, 1, V)
+```
+
+Estimating the shape and the amplitudes from the same data is circular for some
+uses. See [condition-glm-proposal.md](condition-glm-proposal.md) for when to
+learn the shape on other runs.
+
 ## Condition GLM
 
 `stglm_fit_condition_glm` fits one response per condition and the nuisance
@@ -145,20 +205,17 @@ drift terms in `X`.
 ### Example
 
 ```matlab
-T = 200; B = 5;
+T = 200;
+frame_times = 0:T-1;
+onsets = 5:10:189;
+labels = mod(0:numel(onsets)-1, 2);
 X = [ones(T, 1), linspace(-1, 1, T)'];
-S = zeros(T, B, 2);                 % two conditions, five FIR lags
-onsets = {6:20:190, 16:20:190};
-for k = 1:2
-    for onset = onsets{k}
-        for lag = 1:B
-            S(onset + lag - 1, lag, k) = 1;
-        end
-    end
-end
 Y = randn(T, 3);
 
-[betas, info] = stglm_fit_condition_glm(X, S, Y, B);
+basis = stglm_fir_basis([0, 5], 1);
+C = stglm_trial_regressors(onsets, frame_times, basis);
+S = stglm_sum_condition_blocks(C, labels);
+[betas, info] = stglm_fit_condition_glm(X, S, Y, basis.n_basis);
 size(betas)  % [2 5 3] = (K, B, V)
 ```
 

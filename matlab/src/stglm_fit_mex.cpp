@@ -71,12 +71,25 @@ StglmOptions parse_options(const mxArray* opts_in) {
     return opts;
 }
 
-void infer_c_dims(const mxArray* c_in, mwSize expected_rows, std::size_t& out_b, std::size_t& out_n) {
+void infer_c_dims(
+    const mxArray* c_in,
+    mwSize expected_rows,
+    std::size_t label_count,
+    std::size_t& out_b,
+    std::size_t& out_n
+) {
     const mwSize ndims = mxGetNumberOfDimensions(c_in);
     const mwSize* dims = mxGetDimensions(c_in);
 
     require(ndims == 2 || ndims == 3, "stglm_fit:cShape", "C must be a T x N matrix or T x B x N array.");
     require(dims[0] == expected_rows, "stglm_fit:cShape", "C must have the same number of rows as X.");
+
+    // MATLAB drops trailing singleton dimensions, so T x B x 1 arrives as T x B.
+    if (ndims == 2 && label_count == 1) {
+        out_b = dims[1];
+        out_n = 1;
+        return;
+    }
 
     if (ndims == 2) {
         out_b = 1;
@@ -167,9 +180,8 @@ extern "C" void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* 
 
     require(static_cast<std::size_t>(mxGetM(y_in)) == dims.t, "stglm_fit:yShape", "Y must have the same number of rows as X.");
 
-    infer_c_dims(c_in, static_cast<mwSize>(dims.t), dims.b, dims.n);
-
     const std::size_t label_count = static_cast<std::size_t>(mxGetNumberOfElements(labels_in));
+    infer_c_dims(c_in, static_cast<mwSize>(dims.t), label_count, dims.b, dims.n);
     require(label_count == dims.n, "stglm_fit:labelsLength", "labels must have one entry per trial.");
     dims.k = derive_k_from_labels(static_cast<const int32_t*>(mxGetData(labels_in)), label_count);
 

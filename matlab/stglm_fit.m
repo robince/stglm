@@ -7,7 +7,8 @@ function varargout = stglm_fit(varargin)
 %   Inputs:
 %     X      - (T x p) double, nuisance/fixed regressors
 %     C      - (T x B x N) double for multi-basis (B > 1), or
-%              (T x N) double for scalar (B = 1).
+%              (T x N) double for scalar (B = 1). A single trial with B > 1
+%              arrives as T x B, which is recognised from numel(labels) = 1.
 %              Trial basis blocks in trial-major basis-block column order.
 %     labels - (N-element) int32 vector, 0-based class label per trial, values in 0..K-1
 %     Y      - (T x V) double, voxel time series
