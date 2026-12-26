@@ -40,6 +40,7 @@ Important runtime controls:
   - permutation batch option on prepared handles
   - controls the outer Rust thread pool for `fit_many(...)` and `fit_many(..., 'output', 'npy')`
   - exposed in Matlab/Python/FFI batch APIs
+  - setting 1 runs on the calling thread. BLAS thread settings still apply.
 - `block_size`
   - permutation batch option on prepared handles
   - controls how many permutations are grouped into one scheduling block
@@ -281,6 +282,13 @@ Prepared permutation shapes:
 - `observed.betas`: `(v, b, n)`
 - `null.betas`: `(m, v, b, n)`
 
+During preparation, STGLM projects the nuisance regressors out of the trial
+design and caches its Gram matrix and cross-product with the response. Both
+in-memory and NPY batches form class sums from these products. This adds
+`(n*b)^2 + n*b*v` doubles to the original cache. When the trial design has
+more columns than frames, or the smaller solve risks losing rank, batches
+use the original joint QR solver. Single fits keep using joint QR.
+
 Prepared permutation diagnostics:
 
 - `perm.fit(labels)` returns the usual `FitResult`
@@ -288,7 +296,9 @@ Prepared permutation diagnostics:
 - batch diagnostics are per permutation, with fields:
   - `invalid_trial_count`
   - `rank`
-  - `rcond_estimate`
+  - `rcond_estimate` (on the cached path, the ratio of smallest to largest
+    pivot length with nuisance columns factored first. Joint QR can choose
+    a different pivot order and give a different estimate.)
   - `class_count`
   - `error`
 

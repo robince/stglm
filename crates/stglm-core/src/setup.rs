@@ -1,3 +1,6 @@
+mod permutation_products;
+pub(crate) use permutation_products::PermutationProducts;
+
 use crate::error::StglmError;
 use crate::linalg::{Decomposition, PivotedQr};
 use crate::matrix::{ColMajorMatrix, ColMajorMatrixRef, ColMajorTensor3Ref};
@@ -90,7 +93,10 @@ impl WorkspaceAccess for SetupWorkspaceRef<'_> {
     }
 
     fn active_class_block(&self, class: usize) -> Option<usize> {
-        self.active_class_positions.get(class).copied()
+        self.active_class_positions
+            .get(class)
+            .copied()
+            .filter(|&block| block != usize::MAX)
     }
 
     fn ata_inv(&self) -> &ColMajorMatrix {
@@ -883,6 +889,17 @@ fn invert_residual_gram(
     c_norms_sq: &[f64],
     rank_tol: f64,
 ) -> Result<Option<ColMajorMatrix>, StglmError> {
+    Ok(invert_gram_with_pivots(gram, c_norms_sq, rank_tol)?.map(|(inverse, _, _)| inverse))
+}
+
+// Diagonal pivoting gives the squared QR pivot lengths of the scaled design.
+fn invert_gram_with_pivots(
+    gram: &ColMajorMatrix,
+    c_norms_sq: &[f64],
+    rank_tol: f64,
+) -> Result<Option<(ColMajorMatrix, f64, f64)>, StglmError> {
+    let mut min_pivot = f64::INFINITY;
+    let mut max_pivot = 0.0_f64;
     let n = gram.rows();
     if n != gram.cols() || n != c_norms_sq.len() {
         return Err(StglmError::ShapeMismatch {
@@ -921,6 +938,8 @@ fn invert_residual_gram(
         let Some(pivot) = pivot else {
             return Ok(None);
         };
+        min_pivot = min_pivot.min(diag);
+        max_pivot = max_pivot.max(diag);
         eliminated[pivot] = true;
 
         for col in 0..width {
@@ -947,7 +966,11 @@ fn invert_residual_gram(
         }
     }
 
-    Ok(Some(ColMajorMatrix::from_vec(n, n, inverse)?))
+    Ok(Some((
+        ColMajorMatrix::from_vec(n, n, inverse)?,
+        min_pivot,
+        max_pivot,
+    )))
 }
 
 #[cfg(test)]
