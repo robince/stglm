@@ -513,3 +513,104 @@ fn cached_batches_match_joint_qr_with_nuisance_and_missing_classes() {
         }
     }
 }
+
+fn compare_cached_and_joint(trials: &[&[f64]], labels: &[i32]) {
+    use stglm_core::{ColMajorMatrix, ColMajorTensor3, FitOptions};
+    let t = trials[0].len();
+    let mut x = ColMajorMatrix::zeros(t, 1).unwrap();
+    x.as_mut_slice()[0] = 1.0;
+    let c = ColMajorTensor3::from_vec(
+        t,
+        trials.len(),
+        1,
+        trials
+            .iter()
+            .flat_map(|trial| trial.iter().copied())
+            .collect(),
+    )
+    .unwrap();
+    let y = ColMajorMatrix::from_vec(
+        t,
+        1,
+        (0..t)
+            .map(|i| trials.iter().map(|trial| trial[i]).sum())
+            .collect(),
+    )
+    .unwrap();
+    let prepared = PreparedPermutationProblem::new(&x, &c, &y, FitOptions::default()).unwrap();
+    let batch = prepared.fit_many(labels, 1).unwrap();
+    let reference = prepared.fit(labels).unwrap();
+    assert_eq!(batch.diagnostics[0].status, 0);
+    assert_eq!(
+        batch.diagnostics[0].invalid_trial_count,
+        reference.diagnostics.invalid_trial_count
+    );
+    for (actual, expected) in batch.betas.iter().zip(reference.betas) {
+        if expected.is_nan() {
+            assert!(actual.is_nan());
+        } else {
+            assert_relative_eq!(*actual, expected, epsilon = 1e-8);
+        }
+    }
+}
+
+#[test]
+fn opposite_trials_do_not_lose_the_class_signal() {
+    let a = 1.5_f64.sqrt();
+    compare_cached_and_joint(&[&[0., 1e8, a, 0.], &[0., -1e8, 0., a]], &[0, 0]);
+}
+
+#[test]
+fn singleton_is_invalid_even_with_nearly_dependent_classes() {
+    // Include a well-conditioned case that stays on the cached path.
+    for (a, z, residual) in [
+        (0.63, 1., 2e-8),
+        (0.6302, 1., 2e-8),
+        (0.6302, 0.1, 2e-8),
+        (0.6302, 0.1, 1e-3_f64),
+    ] {
+        compare_cached_and_joint(
+            &[
+                &[0., 0.9, 0., 0.],
+                &[0., a, residual.sqrt(), z],
+                &[0., 0., 0., -z],
+            ],
+            &[0, 1, 1],
+        );
+    }
+}
+
+#[test]
+fn nuisance_dominated_class_respects_joint_rank_cutoff() {
+    use stglm_core::{ColMajorMatrix, ColMajorTensor3, FitOptions};
+    let mut x = ColMajorMatrix::zeros(14, 1).unwrap();
+    x.as_mut_slice()[0] = 1.;
+    // The second case clears the Gram pivot floor but fails the joint cutoff.
+    for (amplitude, rank_tol) in [(30000., 1e-10), (100., 1e-4)] {
+        let mut c = ColMajorTensor3::zeros(14, 12, 1).unwrap();
+        for (i, trial) in c
+            .as_mut_slice()
+            .as_chunks_mut::<14>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            trial[0] = amplitude;
+            trial[i + 1] = 1.;
+        }
+        let prepared = PreparedPermutationProblem::new(
+            &x,
+            &c,
+            &x,
+            FitOptions {
+                rank_tol,
+                ..FitOptions::default()
+            },
+        )
+        .unwrap();
+        let error = prepared.fit(&[0; 12]).unwrap_err();
+        let batch = prepared.fit_many(&[0; 12], 1).unwrap();
+        assert_eq!(batch.diagnostics[0].error, Some(error.to_string()));
+        assert!(batch.betas.iter().all(|v| v.is_nan()));
+    }
+}

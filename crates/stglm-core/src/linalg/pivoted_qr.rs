@@ -136,6 +136,18 @@ impl PivotedQr {
         })
     }
 
+    // For full column rank, orthogonal factors and column permutations
+    // preserve the Frobenius norm, so ||X⁺||_F = ||R⁻¹||_F.
+    pub(crate) fn inverse_frobenius_norm(&self) -> Result<f64, StglmError> {
+        debug_assert_eq!(self.rank, self.original.cols());
+        let mut inverse = ColMajorMatrix::zeros(self.rank, self.rank)?;
+        for i in 0..self.rank {
+            inverse.as_mut_slice()[i * self.rank + i] = 1.0;
+        }
+        inverse.solve_upper_triangular_in_place(&self.qr_factors, self.rank)?;
+        Ok(inverse.as_slice().iter().map(|v| v * v).sum::<f64>().sqrt())
+    }
+
     pub fn selected_solution_rows(
         &self,
         row_offset: usize,

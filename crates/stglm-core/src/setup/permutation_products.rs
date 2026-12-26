@@ -15,6 +15,7 @@ pub(crate) struct PermutationProducts {
     // The reduced apply routine takes a nuisance RHS with p rows. Here p = 0.
     pub(crate) empty_xty: ColMajorMatrix,
     norms_sq: Vec<f64>,
+    x_inverse_norm: f64,
     x_min: f64,
     x_max: f64,
 }
@@ -56,6 +57,7 @@ impl PermutationProducts {
             cross,
             empty_xty: ColMajorMatrix::zeros(0, cty.cols())?,
             norms_sq,
+            x_inverse_norm: qr.inverse_frobenius_norm()?,
             x_min: x_max * qr.rcond_estimate(),
             x_max,
         }))
@@ -100,9 +102,15 @@ impl PermutationProducts {
                 }
             }
         }
+        // Bound each original class column norm before summation. The
+        // projected Gram alone hides cancellation and large components in X.
+        let mut norm_bounds = vec![0.0; m];
+        let mut counts = vec![0; m / b];
         scratch.a.reset(m, m)?;
         for (trial, offset) in offsets.clone().enumerate() {
+            counts[offset / b] += 1;
             for j in 0..b {
+                norm_bounds[offset + j] += self.norms_sq[trial * b + j].sqrt();
                 let start = (trial * b + j) * m;
                 scratch
                     .a
@@ -112,10 +120,13 @@ impl PermutationProducts {
 
         // Use a common scale so the pivots retain their relative magnitudes.
         // Fall back to joint QR when forming normal equations risks losing rank.
-        let scale = (0..m)
-            .map(|i| scratch.a.as_slice()[i * m + i])
-            .fold(self.x_max.powi(2), f64::max);
-        let floor = opts.rank_tol.powi(2).max(f64::EPSILON.sqrt());
+        let largest_bound = norm_bounds.iter().copied().fold(self.x_max, f64::max);
+        let scale = largest_bound.powi(2);
+        if !scale.is_finite() {
+            return Ok(None);
+        }
+        // Each elimination step can add rounding error to a pivot.
+        let floor = opts.rank_tol.powi(2).max(m as f64 * f64::EPSILON.sqrt());
         let Some((inverse, min, max)) =
             invert_gram_with_pivots(&scratch.a, &vec![scale; m], floor)?
         else {
@@ -123,7 +134,19 @@ impl PermutationProducts {
         };
         let smallest = self.x_min.min((min * scale).sqrt());
         let largest = self.x_max.max((max * scale).sqrt());
-        if smallest <= (opts.rank_tol * largest).max(f64::EPSILON) {
+        // For class sums S and their residuals R, a left inverse of [X S]
+        // has blocks [X⁺ - X⁺ S R⁺; R⁺]. Bound its norm to ensure every
+        // joint QR pivot clears the cutoff, regardless of pivot order.
+        // ||R⁺||_F² = trace((R'R)⁻¹).
+        let r_inverse_norm = (0..m)
+            .map(|i| inverse.as_slice()[i * m + i])
+            .sum::<f64>()
+            .sqrt();
+        let s_norm_bound = norm_bounds.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let inverse_bound =
+            self.x_inverse_norm * (1.0 + s_norm_bound * r_inverse_norm) + r_inverse_norm;
+        let cutoff = (opts.rank_tol * largest_bound).max(f64::EPSILON);
+        if !inverse_bound.is_finite() || inverse_bound * cutoff >= 1.0 {
             return Ok(None);
         }
         scratch.ata_inv = inverse;
@@ -138,6 +161,12 @@ impl PermutationProducts {
         let mut gram = ColMajorMatrix::zeros(b, b)?;
         let mut own = ColMajorMatrix::zeros(b, b)?;
         for (trial, offset) in offsets.enumerate() {
+            // A singleton is already a class column, even if roundoff
+            // leaves a positive residual Gram after subtraction.
+            if counts[offset / b] == 1 {
+                scratch.valid.push(false);
+                continue;
+            }
             let start = trial * b;
             // Trial residual Gram = G_ii - H_i' A^-1 H_i.
             for j in 0..b {
