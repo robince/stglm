@@ -387,20 +387,22 @@ fn derive_class_count(labels: &[i32]) -> Result<usize, StglmError> {
         .map(|value| value.unwrap_or(0))
 }
 
+// The extractors below use NumPy's contiguity flags rather than comparing
+// strides. The stride of a length-1 axis is arbitrary (`c[:, None]` gives 0),
+// and the flags ignore it. Empty arrays are always flagged as contiguous, so
+// they are rejected separately.
+
 fn extract_fortran_matrix<'py>(
     name: &'static str,
     array: &'py PyReadonlyArray2<'py, f64>,
 ) -> PyResult<&'py [f64]> {
     let shape = array.shape();
-    let strides = array.as_array().strides().to_vec();
     if shape[0] == 0 || shape[1] == 0 {
         return Err(StglmInputError::new_err(format!(
             "{name} must not be empty"
         )));
     }
-    let singleton_axis = shape[0] == 1 || shape[1] == 1;
-    let fortran_contiguous = strides[0] == 1 && (singleton_axis || strides[1] == shape[0] as isize);
-    if !fortran_contiguous {
+    if !array.is_fortran_contiguous() {
         return Err(StglmInputError::new_err(format!(
             "{name} must be Fortran-contiguous before entering Rust"
         )));
@@ -416,24 +418,17 @@ fn extract_c_tensor<'py>(
     array: &'py PyReadonlyArrayDyn<'py, f64>,
 ) -> PyResult<&'py [f64]> {
     let shape = array.shape();
-    let strides = array.as_array().strides().to_vec();
     if shape.contains(&0) {
         return Err(StglmInputError::new_err(format!(
             "{name} must not be empty"
         )));
     }
-    let c_contiguous = match shape {
-        [_n, t] => strides[0] == *t as isize && strides[1] == 1,
-        [_n, b, t] => {
-            strides[0] == (*b * *t) as isize && strides[1] == *t as isize && strides[2] == 1
-        }
-        _ => {
-            return Err(StglmInputError::new_err(format!(
-                "{name} must be 2-D or 3-D before entering Rust"
-            )))
-        }
-    };
-    if !c_contiguous {
+    if !matches!(shape.len(), 2 | 3) {
+        return Err(StglmInputError::new_err(format!(
+            "{name} must be 2-D or 3-D before entering Rust"
+        )));
+    }
+    if !array.is_c_contiguous() {
         return Err(StglmInputError::new_err(format!(
             "{name} must be C-contiguous before entering Rust"
         )));
@@ -450,7 +445,7 @@ fn extract_contiguous_labels<'py>(array: &'py PyReadonlyArray1<'py, i32>) -> PyR
     if shape[0] == 0 {
         return Err(StglmInputError::new_err("labels must not be empty"));
     }
-    if array.as_array().strides()[0] != 1 {
+    if !array.is_c_contiguous() {
         return Err(StglmInputError::new_err(
             "labels must be contiguous before entering Rust",
         ));
