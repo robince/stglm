@@ -12,7 +12,7 @@ use crate::matrix::{ColMajorMatrix, ColMajorMatrixRef, ColMajorTensor3Ref};
 use crate::npy::NpyWriter;
 use crate::scratch::FitScratch;
 use crate::segmented_c::build_reduced_cache_matrices;
-use crate::setup::build_workspace_for_problem_in_scratch;
+use crate::setup::{build_workspace_for_problem_in_scratch, PermutationProducts};
 use crate::types::{
     FitOptions, PermutationBatchOptions, PermutationBatchOutput, PermutationFitDiagnostics,
     PermutationNpyOutput, ProblemDims, STGLM_STATUS_INTERNAL_ERROR, STGLM_STATUS_INVALID_INPUT,
@@ -32,6 +32,7 @@ unsafe extern "C" {
 #[derive(Debug)]
 pub struct PreparedPermutationProblem<'a> {
     problem: PreparedProblemData<'a>,
+    products: Option<PermutationProducts>,
     xty: ColMajorMatrix,
     cty: ColMajorMatrix,
     fixed_dims: FixedProblemDims,
@@ -106,7 +107,9 @@ impl<'a> PreparedPermutationProblem<'a> {
         let fixed_dims = validate_fixed_problem_inputs(x, c, y, opts)?;
         let problem = PreparedProblemData::new(x, c)?;
         let (xty, cty) = build_reduced_cache_matrices(&problem, y, opts.voxel_chunk_size)?;
+        let products = PermutationProducts::prepare(x, c, &xty, &cty, opts)?;
         Ok(Self {
+            products,
             problem,
             xty,
             cty,
@@ -171,31 +174,11 @@ impl<'a> PreparedPermutationProblem<'a> {
                 expected: "non-overflowing permutation_count * n * b * v".to_string(),
                 actual: format!("{permutation_count} * {} overflows", batch.single_len),
             })?;
-        let mut betas = vec![f64::NAN; total_len];
+        // Successful fits write every slot, including NaNs for invalid trials.
+        // Failed fits fill their whole slot with NaNs in fit_one.
+        let mut betas = vec![0.0; total_len];
         let mut diagnostics = vec![PermutationFitDiagnostics::default(); permutation_count];
-        let chunk_len = batch
-            .single_len
-            .checked_mul(batch.options.block_size)
-            .ok_or_else(|| StglmError::ShapeMismatch {
-                name: "betas",
-                expected: "non-overflowing single_len * block_size".to_string(),
-                actual: format!(
-                    "{} * {} overflows",
-                    batch.single_len, batch.options.block_size
-                ),
-            })?;
-
-        self.run_with_options(batch.options, || {
-            betas
-                .par_chunks_mut(chunk_len.max(1))
-                .zip(diagnostics.par_chunks_mut(batch.options.block_size.max(1)))
-                .enumerate()
-                .for_each(|(chunk_index, (beta_chunk, diag_chunk))| {
-                    let start = chunk_index * batch.options.block_size;
-                    self.fit_memory_range(&batch, start, beta_chunk, diag_chunk);
-                });
-            Ok(())
-        })?;
+        self.fit_memory_batch(&batch, &mut betas, &mut diagnostics)?;
 
         Ok(PermutationBatchOutput {
             betas,
@@ -238,6 +221,19 @@ impl<'a> PreparedPermutationProblem<'a> {
                 actual: format!("{} values", out_diags.len()),
             });
         }
+        self.fit_memory_batch(&batch, out_betas, out_diags)
+    }
+
+    fn fit_memory_batch(
+        &self,
+        batch: &PreparedBatch<'_>,
+        out_betas: &mut [f64],
+        out_diags: &mut [PermutationFitDiagnostics],
+    ) -> Result<(), StglmError> {
+        if batch.options.num_threads == 1 {
+            self.fit_memory_range(batch, 0, out_betas, out_diags);
+            return Ok(());
+        }
         let chunk_len = batch
             .single_len
             .checked_mul(batch.options.block_size)
@@ -257,7 +253,7 @@ impl<'a> PreparedPermutationProblem<'a> {
                 .enumerate()
                 .for_each(|(chunk_index, (beta_chunk, diag_chunk))| {
                     let start = chunk_index * batch.options.block_size;
-                    self.fit_memory_range(&batch, start, beta_chunk, diag_chunk);
+                    self.fit_memory_range(batch, start, beta_chunk, diag_chunk);
                 });
             Ok(())
         })
@@ -417,7 +413,7 @@ impl<'a> PreparedPermutationProblem<'a> {
             v: self.fixed_dims.v,
         };
 
-        match self.fit_reduced_into(labels, dims, scratch, out_betas) {
+        match self.fit_batch_item(labels, dims, scratch, out_betas) {
             Ok(diagnostics) => PermutationFitDiagnostics {
                 invalid_trial_count: diagnostics.invalid_trial_count,
                 rank: diagnostics.rank,
@@ -467,6 +463,31 @@ impl<'a> PreparedPermutationProblem<'a> {
 
     pub fn voxel_count(&self) -> usize {
         self.fixed_dims.v
+    }
+
+    fn fit_batch_item(
+        &self,
+        labels: &[i32],
+        dims: ProblemDims,
+        scratch: &mut FitScratch,
+        out_betas: &mut [f64],
+    ) -> Result<crate::types::FitDiagnostics, StglmError> {
+        if let Some(products) = &self.products {
+            if let Some(workspace) =
+                products.workspace(labels, dims, self.opts, &mut scratch.setup)?
+            {
+                return apply_workspace_reduced_into_with_scratch(
+                    &workspace,
+                    &products.empty_xty,
+                    &products.cross,
+                    ProblemDims { p: 0, ..dims },
+                    self.opts.voxel_chunk_size,
+                    &mut scratch.apply,
+                    out_betas,
+                );
+            }
+        }
+        self.fit_reduced_into(labels, dims, scratch, out_betas)
     }
 
     fn fit_reduced_into(
@@ -740,6 +761,25 @@ mod tests {
     use crate::matrix::{ColMajorMatrix, ColMajorTensor3};
     use crate::segmented_c::{with_test_reduced_cty_strategy, ReducedCtyStrategy};
     use crate::types::FitOptions;
+
+    #[test]
+    fn cached_workspace_falls_back_for_dependent_class_sums() {
+        let x = ColMajorMatrix::from_vec(8, 1, vec![1.0; 8]).unwrap();
+        let mut c = ColMajorTensor3::zeros(8, 4, 1).unwrap();
+        for (trial, row) in [0, 1, 0, 1].into_iter().enumerate() {
+            c.as_mut_slice()[trial * 8 + row] = 1.0;
+        }
+        let prepared = PreparedPermutationProblem::new(&x, &c, &x, FitOptions::default()).unwrap();
+        let products = prepared.products.as_ref().unwrap();
+        let mut scratch = crate::scratch::SetupScratch::default();
+        for (labels, cached) in [([0, 1, 0, 1], true), ([0, 0, 1, 1], false)] {
+            let dims = crate::input::derive_problem_dims(prepared.fixed_dims, &labels).unwrap();
+            let workspace = products
+                .workspace(&labels, dims, prepared.opts, &mut scratch)
+                .unwrap();
+            assert_eq!(workspace.is_some(), cached);
+        }
+    }
 
     #[test]
     fn segmented_prepare_matches_dense_prepare() {

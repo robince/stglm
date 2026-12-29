@@ -37,6 +37,9 @@ pub(crate) fn apply_workspace_reduced_into_with_scratch<W: WorkspaceAccess>(
 ) -> Result<FitDiagnostics, StglmError> {
     validate_beta_len(dims, out_betas)?;
     validate_reduced_cache_shapes(workspace, xty, cty, dims)?;
+    if dims.b == 1 && dims.p == 0 {
+        return apply_cached_scalar(workspace, cty, voxel_chunk_size, scratch, out_betas);
+    }
 
     stglm_debug!(
         "apply(reduced) ENTRY  N={} B={} V={} chunk_size={} ata_inv={}x{} xc={}x{}",
@@ -126,6 +129,75 @@ pub(crate) fn apply_workspace_reduced_into_with_scratch<W: WorkspaceAccess>(
         rank: workspace.diagnostics().rank,
         rcond_estimate: workspace.diagnostics().rcond_estimate,
     })
+}
+
+// With nuisance effects removed, only active class sums enter the solve.
+// Each voxel's trials are contiguous in both the cache and the scalar output.
+fn apply_cached_scalar<W: WorkspaceAccess>(
+    workspace: &W,
+    cross: &ColMajorMatrix,
+    chunk_size: usize,
+    scratch: &mut ApplyScratch,
+    out: &mut [f64],
+) -> Result<FitDiagnostics, StglmError> {
+    let n = cross.rows();
+    let classes = workspace.xc().rows();
+    let blocks: Vec<_> = (0..n)
+        .map(|i| {
+            workspace
+                .active_class_block(workspace.class(i))
+                .expect("labeled classes are active")
+        })
+        .collect();
+    let corrections: Vec<_> = (0..n)
+        .map(|i| {
+            if workspace.valid()[i] {
+                workspace.r_block_slice(i)[0]
+            } else {
+                f64::NAN
+            }
+        })
+        .collect();
+
+    for (chunk, dst) in cross
+        .column_chunk_views(chunk_size)
+        .zip(out.chunks_mut(n * chunk_size.min(cross.cols())))
+    {
+        let data = chunk
+            .as_slice_memory_order()
+            .expect("whole columns are contiguous");
+        scratch.aty.reset(classes, chunk.cols())?;
+        for (values, sums) in data
+            .chunks_exact(n)
+            .zip(scratch.aty.as_mut_slice().chunks_exact_mut(classes))
+        {
+            for (&value, &block) in values.iter().zip(&blocks) {
+                sums[block] += value;
+            }
+        }
+        scratch.coeff_y.reset(classes, chunk.cols())?;
+        workspace
+            .ata_inv()
+            .gemm_into(&scratch.aty, &mut scratch.coeff_y)?;
+        scratch.p_flat.reset(n, chunk.cols())?;
+        workspace
+            .xc()
+            .transpose_gemm_into(&scratch.aty, &mut scratch.p_flat)?;
+
+        // Fuse the residual subtraction, trial correction and class mean
+        // into one linear pass over each voxel.
+        for (((betas, values), fitted), means) in dst
+            .chunks_exact_mut(n)
+            .zip(data.chunks_exact(n))
+            .zip(scratch.p_flat.as_slice().chunks_exact(n))
+            .zip(scratch.coeff_y.as_slice().chunks_exact(classes))
+        {
+            for i in 0..n {
+                betas[i] = means[blocks[i]] + corrections[i] * (values[i] - fitted[i]);
+            }
+        }
+    }
+    Ok(workspace.diagnostics().clone())
 }
 
 fn apply_workspace_with_buffers<W: WorkspaceAccess>(
